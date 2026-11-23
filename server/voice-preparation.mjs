@@ -2,7 +2,8 @@ import {createHash,randomUUID} from 'node:crypto';
 import {guardAccountTransaction} from './account-guard.mjs';
 import {personalizationPolicy} from './personalization-controls.mjs';
 import {voicePreparationSignature} from '../src/voicePreparationScope.mjs';
-export const preparationTtlMs=60000;
+import {voicePreparationTtlMs} from '../src/voicePreparationPolicy.mjs';
+export const preparationTtlMs=voicePreparationTtlMs;
 export function voicePreparationKey(input){
  return createHash('sha256').update(voicePreparationSignature(input)).digest('hex');
 }
@@ -33,13 +34,19 @@ export function voicePreparationCache(env,{now=Date.now,ttlMs=preparationTtlMs}=
    const owned=[...entries].filter(([,e])=>e.subject===subject);
    while(owned.length>=3)remove(owned.shift()[0]);
    while(entries.size>=32)remove(entries.keys().next().value);
-   const id=randomUUID(),timer=setTimeout(()=>remove(id),ttlMs);timer.unref?.();entries.set(id,{subject,key,revision,input:structuredClone(input),policy:personalizationPolicy(env,subject),expires:now()+ttlMs,timer});return id;
+   const createdAt=now(),id=randomUUID(),timer=setTimeout(()=>remove(id),ttlMs);timer.unref?.();entries.set(id,{subject,key,revision,input:structuredClone(input),policy:personalizationPolicy(env,subject),createdAt,expires:createdAt+ttlMs,timer});return id;
   },
-  take(subject,id,key,revision){
-   prune();const e=entries.get(id);if(!e||e.subject!==subject)return undefined;
+  takeDetailed(subject,id,key,revision){
+   prune();const e=entries.get(id);
+   if(!e)return {reason:'expired_or_evicted'};
+   if(e.subject!==subject)return {reason:'account_mismatch'};
    remove(id);
-   if(e.key!==key||e.revision!==revision||e.policy!==personalizationPolicy(env,subject))return undefined;
-   return structuredClone(e.input);
+   const ageMs=Math.max(0,now()-e.createdAt);
+   if(e.key!==key)return {reason:'scope_changed',ageMs};
+   if(e.revision!==revision)return {reason:'context_changed',ageMs};
+   if(e.policy!==personalizationPolicy(env,subject))return {reason:'policy_changed',ageMs};
+   return {reason:'ready',ageMs,value:structuredClone(e.input)};
   },
+  take(subject,id,key,revision){return this.takeDetailed(subject,id,key,revision).value;},
  };
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {costCampusName,csuCampuses} from '../../src/campusIdentity.mjs';
+import {costCampusName,csuCampuses,mentionedCampuses} from '../../src/campusIdentity.mjs';
 import {researchSubjectIdentity,findingSubjectMentioned} from '../../src/researchFindings.mjs';
 import {researchFindingMatchesTaskEntity,createResearchTask} from '../../src/researchTask.mjs';
 import {csuPublicationSnapshot} from './csu-publication.mjs';
@@ -28,6 +28,47 @@ test('all CSU campuses have bounded English/Spanish aliases without UC collision
  assert.equal(findingSubjectMentioned('CSU Sacramento','What about Sac State?'),true);
  const task=createResearchTask({institution:'California State University, Sacramento'});
  assert.equal(researchFindingMatchesTaskEntity(task,task.entities[0],{subject:'CSU Sacramento — Renting off campus'}),true);
+});
+
+test('redundant public campus names from tool calls resolve in English and Spanish',()=>{
+ assert.equal(costCampusName('California State University, Sacramento (Sacramento State)'),'CSU Sacramento');
+ for(const [name,city,other] of csuCampuses){
+  for(const decorated of [
+   `California State University, ${city} (${other[0]})`,
+   `Universidad Estatal de California en ${city} (${name})`,
+   `${name} (${other[0]})`,
+  ])assert.equal(costCampusName(decorated),name,decorated);
+ }
+ for(const [name,city,short] of [
+  ['UC Berkeley','Berkeley','UCB'],['UCLA','Los Angeles','UCLA'],['UC Davis','Davis','UCD'],
+  ['UC Merced','Merced','UCM'],['UC Irvine','Irvine','UCI'],['UC Riverside','Riverside','UCR'],
+  ['UC Santa Cruz','Santa Cruz','UCSC'],['UC San Francisco','San Francisco','UCSF'],
+  ['UC Santa Barbara','Santa Barbara','UCSB'],['UC San Diego','San Diego','UCSD'],
+ ]){
+  assert.equal(costCampusName(`University of California, ${city} (${short})`),name);
+  assert.equal(costCampusName(`Universidad de California en ${city} (${name})`),name);
+ }
+ assert.equal(researchSubjectIdentity('California State University, Sacramento (Sacramento State)'),researchSubjectIdentity('CSU Sacramento'));
+ assert.deepEqual(mentionedCampuses('What about California State University, Sacramento (Sacramento State)?'),['CSU Sacramento']);
+});
+
+test('decorated identity never drops conflicting or unknown campus qualifiers',()=>{
+ for(const input of [
+  'California State University, Sacramento (UC Davis)',
+  'California State University, Sacramento (Sacramento City College)',
+  'Sacramento State (undergraduate)',
+  'Sacramento State (not UC Davis)',
+  'Sacramento State (CSUS) and UC Davis',
+  'Please check Sacramento State (CSUS)',
+  'Cal Poly (CPP)',
+  'California State University (Sacramento State)',
+  'Sacramento State (CSUS) (Sac State)',
+  'Sacramento State ((CSUS))',
+  'Sacramento State (CSUS',
+  'Sacramento State ()',
+  'Universidad Estatal de California en Sacramento (Universidad de California en Davis)',
+ ])assert.equal(costCampusName(input),null,input);
+ assert.deepEqual(mentionedCampuses('Compare Sacramento State (CSUS) with UC Davis.'),['CSU Sacramento','UC Davis']);
 });
 
 test('CSU publication holds unresolved amounts and preserves imported flags/dates',()=>{

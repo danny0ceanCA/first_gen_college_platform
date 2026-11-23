@@ -6,7 +6,7 @@ import {researchDelivery} from './researchDelivery.mjs';
 import {liveSelectionDelivery} from './liveSelectionDelivery.mjs';
 import {isResearchAcknowledgment,researchSpeechObservation} from './researchSpeechObservation.mjs';
 import {liveSelectionRecovery} from './liveSelectionRecovery.mjs';
-export const liveChannelRevision='early-caller-yield-2026-11-10';
+export const liveChannelRevision='selection-handoff-2026-11-16';
 export const liveBackendDeadlineMs=25000;
 const trailingClause=/(?:[,;:…—–-]|\.{2,}|\b(?:and|or|but|because|then|the|to|with|y|o|pero|porque|entonces|el|la|de|con))\s*$/iu;
 const openQuestion=/(?:[?？]["”’')]*|(?:^|[.!。]\s+|¿)(?:do you|would you|can you|what|which|how|quieres|te gustar[ií]a|qu[eé]|cu[aá]l|c[oó]mo)\b[^.!?。！？]*)\s*$/iu;

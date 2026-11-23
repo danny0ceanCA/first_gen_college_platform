@@ -1,18 +1,25 @@
 // A single safety net for an initial spoken scope choice. This only wakes the
 // existing managed backend: it never chooses a student or authorizes context.
-export const selectionRecoveryDelayMs=1200;
+// The transcript has already passed the adapter's grouping window. A clear
+// name-only choice needs only a short native-delegation grace, not another full
+// conversational pause. Longer/ambiguous utterances keep the cautious delay.
+export const selectionRecoveryDelayMs=150;
+export const selectionRecoveryRequestDelayMs=1200;
 export const selectionRecoveryStartDeadlineMs=6000;
 const words=value=>String(value||'').normalize('NFKC').toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu)||[];
-function candidate(text,names){
+export function selectionRecoveryCandidate(text,names){
  const value=words(text).join(' '),padded=` ${value} `;
  const aliases=[...new Set(names.flatMap(name=>{const parts=words(name);return parts.length?[parts.join(' '),parts[0]]:[];}))];
  const namesMentioned=aliases.some(name=>padded.includes(` ${name} `));
- const family=/^(?:college in general|general family questions|general questions|in general|college generally|universidad en general|la universidad en general|en general|preguntas generales|preguntas de la familia)$/u.test(value);
+ const hesitate=phrase=>phrase.replace(/^(?:(?:uh|um|erm|eh|ah|ehm|hmm|mmm|well|okay|ok|yes|yeah|bueno|pues|este|sí|si|claro)\s+)+/u,'');
+ const selection=hesitate(hesitate(value).replace(/^(?:about|for|it s about|let s talk about|hablemos de|sobre|es sobre|para) /u,''))
+  .replace(/ (?:please|por favor)$/u,'');
+ const family=/^(?:college in general|general family questions|general questions|in general|college generally|universidad en general|la universidad en general|en general|preguntas generales|preguntas de la familia)$/u.test(selection);
  if(!namesMentioned&&!family)return null;
  // This distinguishes a name-only choice from a choice plus a question solely
  // for recap scheduling. The backend still interprets the complete request.
- const selection=value.replace(/^(?:about|for|it s about|let s talk about|hablemos de|sobre|es sobre|para) /u,'').replace(/ (?:please|por favor)$/u,'');
- return {onlySelection:family||aliases.includes(selection)};
+ const matches=names.filter(name=>{const parts=words(name);return parts.length&&(selection===parts.join(' ')||selection===parts[0]);});
+ return {onlySelection:family||matches.length===1};
 }
 export function liveSelectionRecovery({send,emit,id,now,schedule=setTimeout,cancel=clearTimeout,getState}){
  let waiting=null,attempt=null,used=false,selectionStarted=false,assistantText='',ignoreEarlierClause=false,earlierClause='';
@@ -40,10 +47,10 @@ export function liveSelectionRecovery({send,emit,id,now,schedule=setTimeout,canc
    if(!eligible()||used||selectionStarted)return;
    const state=getState();
    if(state.busy||state.inputPending||state.epoch!==epoch||state.lastDelegatedEpoch===epoch)return;
-   const choice=candidate(transcript,state.session.selectionRecovery.names||[]);if(!choice)return;
+   const choice=selectionRecoveryCandidate(transcript,state.session.selectionRecovery.names||[]);if(!choice)return;
    suppress('new_input');
    const job={id:id(),itemId,epoch,at:now(),callerText:choice.onlySelection?'':transcript};waiting=job;
-   log(job,'scheduled');
+   log(job,'scheduled',choice.onlySelection?'clear_selection':'selection_with_request');
    job.timer=schedule(()=>{
     if(waiting!==job)return;
     const current=getState();
@@ -56,7 +63,7 @@ export function liveSelectionRecovery({send,emit,id,now,schedule=setTimeout,canc
     // replayed transcript, force-tool setting, voice append, or audio command.
     try{send({type:'response.create',event_id:job.eventId});}catch{log(job,'unconfirmed','provider_error');return;}
     job.timer=schedule(()=>{job.timer=null;if(!job.responseId)log(job,'unconfirmed','backend_not_observed');},selectionRecoveryStartDeadlineMs);
-   },selectionRecoveryDelayMs);
+   },choice.onlySelection?selectionRecoveryDelayMs:selectionRecoveryRequestDelayMs);
   },
   assistant(delta){
    if(used||!eligible())return;

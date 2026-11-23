@@ -5,6 +5,17 @@ test('cache status is observable without recording identifiers or context',()=>{
  const t=voiceContextTiming({clock:()=>0});t.preparation('hit');assert.match(t.header(),/preparation;desc="hit"/);
  t.preparation('private student');assert.doesNotMatch(t.header(),/private student/);
 });
+test('preparation logs explain hits and misses without leaking handles, account IDs or student evidence',()=>{
+ const rows=[],t=voiceContextTiming({emit:row=>rows.push(diagnosticRecord(row)),clock:()=>0});
+ t.preparation('hit',{reason:'ready',ageMs:180000,operation:'update',studentId:'PRIVATE_ID',preparedContextId:'PRIVATE_HANDLE'});
+ assert.equal(rows[0].event,'voice.context_preparation');assert.equal(rows[0].preparationStatus,'hit');
+ assert.equal(rows[0].preparationReason,'ready');assert.equal(rows[0].contextAgeMs,180000);assert.equal(rows[0].contextOperation,'update');
+ t.preparation('miss',{reason:'context_changed',ageMs:340,operation:'start'});
+ assert.equal(rows[1].preparationReason,'context_changed');
+ t.preparation('cold',{reason:'PRIVATE_REASON',operation:'PRIVATE_OPERATION',ageMs:-5});
+ assert.equal(rows[2].preparationReason,undefined);assert.equal(rows[2].contextOperation,undefined);assert.equal(rows[2].contextAgeMs,undefined);
+ assert.doesNotMatch(JSON.stringify(rows),/PRIVATE/);
+});
 test('context timing measures successful and failed work without changing results or errors',async()=>{
  let time=0;const rows=[];const t=voiceContextTiming({clock:()=>time,emit:r=>rows.push(r)});
  const result={secret:'Student name'};assert.equal(await t.measure('profile',async()=>{time+=30;return result;}),result);

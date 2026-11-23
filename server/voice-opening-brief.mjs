@@ -1,6 +1,12 @@
 // Deterministic projection of already-authorized context. No model call, query,
 // new facts, durable record or cross-account cache. Never accept this from HTTP.
 export const openingBriefLimit=3200;
+// Recent summaries, saved memories and binder notes already populate the brief.
+// A broad semantic search just to become familiar adds a guarded DB transaction
+// without a caller question. Keep targeted recall for actual questions/focus.
+export function openingNeedsHistorySearch(input){
+ return !!input.workspaceFocus||Array.isArray(input.continuity)&&input.continuity.some(turn=>turn?.role==='user'&&typeof turn.text==='string'&&turn.text.trim());
+}
 const text=(value,max=500)=>typeof value==='string'&&value.trim().length<=max?value.trim():undefined;
 const date=value=>value&&Number.isFinite(Date.parse(value))?new Date(value).toISOString():null;
 const fields=(value,keys)=>Object.fromEntries(keys.flatMap(key=>text(value?.[key])?[[key,text(value[key])]]:[]));

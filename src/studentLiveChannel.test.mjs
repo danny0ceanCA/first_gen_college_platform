@@ -5,7 +5,7 @@ import {voiceProfileSaveConsent} from './voiceProfileSave.mjs';
 import {voiceHandoff,deferredVoiceHandoff} from './voiceHandoff.mjs';
 import {capturePayload} from './voiceCapture.mjs';
 import {voiceTargetResult} from './voiceTargetResult.mjs';
-import {selectionRecoveryDelayMs,selectionRecoveryStartDeadlineMs} from './liveSelectionRecovery.mjs';
+import {selectionRecoveryDelayMs,selectionRecoveryRequestDelayMs,selectionRecoveryStartDeadlineMs} from './liveSelectionRecovery.mjs';
 import {decodedResearchContext} from './researchContext.fixture.mjs';
 import {correctedBudgetExamples} from './researchDiscussion.fixture.mjs';
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -219,9 +219,9 @@ for(const variation of ['confirmed','onboarding','no-tool','no-metadata'])test(`
 });
 for(const [language,correction]of [['en','No, Elodie instead.'],['es','No, mejor Elodie.']])test(`${language}: continued speech cancels the earlier candidate before requesting latest context`,async()=>{
  const clock=fakeClock(),f=fixture(clock);pendingSelection(f,language);await selectionQuiet(f,clock);
- clock.advance(500);f.receive({type:'session.input_transcript.delta',delta:correction});await pause(0);
+ clock.advance(selectionRecoveryDelayMs/2);f.receive({type:'session.input_transcript.delta',delta:correction});await pause(0);
  clock.advance(1100);await pause(0);assert.equal(f.sent.length,0);
- clock.advance(selectionRecoveryDelayMs);await pause(0);assert.equal(f.sent.filter(e=>e.type==='response.create').length,1);
+ clock.advance(selectionRecoveryRequestDelayMs);await pause(0);assert.equal(f.sent.filter(e=>e.type==='response.create').length,1);
  assert.ok(f.events.some(e=>e.type==='origen.selection.recovery'&&e.reason==='new_input'));
  assert.equal(f.events.filter(e=>e.type==='origen.selection.recovery'&&e.stage==='requested').at(-1).item_id,f.events.filter(e=>e.type==='conversation.item.input_audio_transcription.completed').at(-1).item_id);
  f.channel.close();
@@ -307,10 +307,10 @@ for(const change of ['different-scope','new-input'])test(`recovery never coalesc
  f.backend('response.completed','second');await pause(0);
  assert.equal(f.events.filter(e=>e.type==='response.done'&&e.response.output.some(i=>i.type==='function_call')).length,2,'genuine choices still require their own guarded handler');f.channel.close();
 });
-for(const [text,invitation,mode]of [['Aiden','','conditional_recap'],['Aiden','What matters most today?','leave_floor'],['Aiden, can you help with his essay?','','caller_first'],['Aiden, ¿podemos hablar de su ensayo?','','caller_first']])test(`recovered selection preserves existing delivery mode: ${mode} / ${text}`,async()=>{
+for(const [text,invitation,mode,delay]of [['Aiden','','conditional_recap',selectionRecoveryDelayMs],['Uh, Aiden','','conditional_recap',selectionRecoveryDelayMs],['Eh, Aiden','','conditional_recap',selectionRecoveryDelayMs],['Aiden','What matters most today?','leave_floor',selectionRecoveryDelayMs],['Aiden, can you help with his essay?','','caller_first',selectionRecoveryRequestDelayMs],['Aiden, ¿podemos hablar de su ensayo?','','caller_first',selectionRecoveryRequestDelayMs]])test(`recovered selection preserves existing delivery mode: ${mode} / ${text}`,async()=>{
  const clock=fakeClock(),f=fixture(clock);pendingSelection(f);await selectionQuiet(f,clock,text);
  if(invitation){f.receive({type:'session.output_transcript.delta',delta:invitation});await pause(0);}
- clock.advance(selectionRecoveryDelayMs);await pause(0);
+ clock.advance(delay);await pause(0);
  f.backend('response.created','recovery');await pause(0);
  f.backend('response.output_item.done','recovery',{item:{type:'function_call',name:'request_conversation_target',call_id:'choose',arguments:'{"scope":"student:aiden"}'}});
  f.backend('response.completed','recovery');await pause(0);
@@ -325,6 +325,44 @@ for(const [text,invitation,mode]of [['Aiden','','conditional_recap'],['Aiden','W
  assert.equal(f.sent.filter(e=>e.type==='response.create').length,2,'one recovery plus one required tool continuation');
  assert.ok(!f.sent.some(e=>['session.instructions.append','session.commentary.append','response.cancel','session.input_audio.mute'].includes(e.type)));
  f.channel.close();
+});
+
+for(const [language,hesitation,ack,question]of [
+ ['en',' Uh',' Of course.','I want to confirm his college plan.'],
+ ['es',' Eh',' Claro.','Quiero confirmar su plan para la universidad.'],
+])for(const asks of [false,true])test(`${language}: 85e71796 fragmented-choice replay (${asks?'question first':'one conditional recap'})`,async t=>{
+ const clock=fakeClock(),f=fixture({...clock,autoAcknowledge:false});
+ try{
+  pendingSelection(f,language);
+  // Same fragmented choice as the reported call. Provider time intervals stay
+  // reference evidence; the grouping window is not a semantic turn detector.
+  f.receive({type:'session.input_transcript.delta',delta:hesitation,start_ms:7600,end_ms:7800});await pause(0);
+  f.receive({type:'session.output_transcript.delta',delta:ack,start_ms:7800,end_ms:8200});await pause(0);
+  clock.advance(200);f.receive({type:'session.input_transcript.delta',delta:', Aiden',start_ms:8000,end_ms:8200});await pause(0);
+  clock.advance(1100);await pause(0);assert.equal(f.sent.length,0);
+  clock.advance(selectionRecoveryDelayMs);await pause(0);
+  assert.deepEqual(f.sent.map(e=>e.type),['response.create']);
+  assert.equal(f.events.find(e=>e.type==='origen.selection.recovery'&&e.stage==='scheduled').reason,'clear_selection');
+  f.backend('response.created','recovery');await pause(0);clock.advance(1269);
+  f.backend('response.output_item.done','recovery',{item:{type:'function_call',name:'request_conversation_target',call_id:'choose',arguments:'{"scope":"student:aiden"}'}});
+  f.backend('response.completed','recovery');await pause(0);
+  if(asks){f.receive({type:'session.input_transcript.delta',delta:question,start_ms:10800,end_ms:11400});await pause(0);}
+  const context={scope:{confirmed:true,studentId:'aiden'},openingBrief:{version:'opening-brief-v1',studentId:'aiden',profile:{name:'Aiden',stage:'Community college'}}};
+  clock.advance(134);f.channel.send(JSON.stringify({type:'session.update',event_id:'selection-config',session:{language,instructions:'Authorized backend context',tools:[],liveContext:context}}));
+  assert.equal(f.sent.filter(e=>e.type==='session.thinking.append').length,0,'facts wait for application-confirmed scope');
+  clock.advance(161);f.receive({type:'session.updated',client_event_id:'selection-config'});await pause(0);
+  f.channel.send(JSON.stringify({type:'conversation.item.create',item:{type:'function_call_output',call_id:'choose',output:JSON.stringify(voiceTargetResult(true,'Aiden'))}}));
+  f.channel.send(JSON.stringify({type:'response.create'}));
+  const receipt=JSON.parse(f.sent.find(e=>e.item?.call_id==='choose').item.output);
+  assert.equal(receipt.selectionDelivery.mode,asks?'caller_first':'conditional_recap');
+  assert.equal(receipt.selectionDelivery.callerSpeechObserved,asks,'hesitation/name alone is not a follow-up question');
+  if(asks){assert.match(receipt.instruction,/Do not insert a standalone recap or generic invitation/);assert.match(receipt.instruction,/ask only about that detail/);}
+  const packet=f.sent.find(e=>e.type==='session.thinking.append'&&JSON.parse(e.content).kind==='confirmed-student-brief');
+  assert.equal(JSON.parse(packet.content).mode,receipt.selectionDelivery.mode);
+  assert.equal(f.sent.filter(e=>e.type==='response.create').length,2,'one recovery and one required backend continuation');
+  assert.ok(!f.sent.some(e=>['session.commentary.append','session.instructions.append','response.cancel','session.input_audio.mute'].includes(e.type)),'no new spoken announcement or audio interruption');
+  t.diagnostic('Final choice fragment to recovery request: 1250 ms vs prior fixed 2300 ms; controlled backend/load/config timings, not a live latency measurement.');
+ }finally{f.channel.close();}
 });
 
 for(const language of ['en','es'])for(const callerFirst of [false,true])test(`${language}: selected brief stays off the voice stream until its successful receipt (${callerFirst?'caller first':'short recap'})`,async()=>{

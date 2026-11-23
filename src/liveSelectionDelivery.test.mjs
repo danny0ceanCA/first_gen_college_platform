@@ -61,6 +61,16 @@ test('new caller speech takes precedence even without an earlier invitation',()=
  assert.equal(result.selectionDelivery.mode,'caller_first');assert.match(result.instruction,/Let them finish/);
  assert.equal(result.selectionDelivery.callerSpeechWhileLoading,'Actually, ');
 });
+for(const [language,question]of [['en','I want to confirm his college plan'],['es','Quiero confirmar su plan para la universidad']])test(`${language}: a question begun during the handoff owns continuation without another invitation`,()=>{
+ const f=fixture();f.delivery.begin('selection','Of course.','student:aiden');f.advance(100);
+ f.delivery.caller(question);f.advance(120);
+ const result=JSON.parse(f.delivery.complete(f.receipt()).output);
+ assert.equal(result.selectionDelivery.mode,'caller_first');assert.equal(result.selectionDelivery.callerSpeechWhileLoading,question);
+ assert.match(result.instruction,/answer their latest request first/);assert.match(result.instruction,/unfinished, keep listening/);
+ assert.match(result.instruction,/ask only about that detail/);assert.match(result.instruction,/not a reason for another acknowledgment/);
+ assert.equal(f.sent.filter(e=>['session.commentary.append','session.instructions.append','response.create'].includes(e.type)).length,0);
+ f.delivery.clear();
+});
 test('only matching dispatched selections get observations; failures keep their original meaning',()=>{
  const f=fixture();f.delivery.begin('selection');
  const unrelated=f.receipt(true,'research');assert.equal(f.delivery.complete(unrelated),unrelated);

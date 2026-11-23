@@ -39,7 +39,17 @@ for(const [name,city,other] of csuCampuses)register(name,[...other,'CSU '+city,'
  'Universidad Estatal de '+city,
  // A caller may mix the system names but still explicitly name Cal State.
  'UC Cal State '+city]);
-export const costCampusName=value=>aliases.get(fold(value))||null;
+export function costCampusName(value){
+ const input=String(value||'').trim(),exact=aliases.get(fold(input));
+ if(!/[()]/u.test(input))return exact||null;
+ // A tool may include both public names, e.g. the formal name followed by
+ // "(Sacramento State)". Accept only independently known, identical aliases;
+ // stripping arbitrary qualifiers could silently select the wrong campus.
+ const pair=/^([^()]+)\(([^()]+)\)$/u.exec(input);
+ if(!pair)return null;
+ const campus=aliases.get(fold(pair[1]));
+ return campus&&aliases.get(fold(pair[2]))===campus?campus:null;
+}
 
 // Prefer the longest public name in a phrase. "San Francisco State" cannot
 // simultaneously count as the bare UC alias "San Francisco".

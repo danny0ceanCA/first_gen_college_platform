@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {Readable} from 'node:stream';
 import {randomUUID} from 'node:crypto';
 import {voiceStartup} from '../src/voiceStartup.mjs';
-import {voicePreparationCache,voicePreparationKey,voiceContextVersion,preparedVoiceContext} from './voice-preparation.mjs';
+import {voicePreparationCache,voicePreparationKey,voiceContextVersion,preparedVoiceContext,preparationTtlMs} from './voice-preparation.mjs';
 import {retrievalFixture} from './history-retrieval-fixture.mjs';
 import {createProfileVoiceHandler} from './profile-voice.mjs';
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {resolve,reject,promise};};
@@ -72,7 +72,19 @@ test('preparation is one-use, bounded, scope/key/revision/policy checked, and ev
  const id=put();assert.equal(cache.take('other',id,key,'1'),undefined);assert.equal(cache.take('reader',id,key,'1').input.studentId,'alex');assert.equal(cache.take('reader',id,key,'1'),undefined);
  assert.equal(cache.take('reader',put(),key,'2'),undefined);assert.equal(cache.take('reader',put(),'wrong','1'),undefined);
  const old=put();env.ORIGEN_PERSONALIZATION_MODE='off';assert.equal(cache.take('reader',old,key,'1'),undefined);
- const expired=put();time=61000;assert.equal(cache.take('reader',expired,key,'1'),undefined);
+ const expired=put();time=preparationTtlMs+1;assert.equal(cache.take('reader',expired,key,'1'),undefined);
+});
+test('a prepared brief survives a three-minute opening but never outlives scope, revision or policy validation',()=>{
+ let now=0;const env={ORIGEN_PERSONALIZATION_MODE:'on'},cache=voicePreparationCache(env,{now:()=>now});
+ const key=voicePreparationKey({mode:'planning',studentId:'aiden'}),put=()=>cache.put('parent',key,'3',{context:{profile:{name:'Aiden'}}});
+ const ready=put();now=180000;
+ assert.deepEqual(cache.takeDetailed('other',ready,key,'3'),{reason:'account_mismatch'});
+ const hit=cache.takeDetailed('parent',ready,key,'3');assert.equal(hit.reason,'ready');assert.equal(hit.ageMs,180000);assert.equal(hit.value.context.profile.name,'Aiden');
+ assert.equal(cache.takeDetailed('parent',ready,key,'3').reason,'expired_or_evicted');
+ assert.equal(cache.takeDetailed('parent',put(),key,'4').reason,'context_changed');
+ assert.equal(cache.takeDetailed('parent',put(),'different-scope','3').reason,'scope_changed');
+ const changedPolicy=put();env.ORIGEN_PERSONALIZATION_MODE='off';assert.equal(cache.takeDetailed('parent',changedPolicy,key,'3').reason,'policy_changed');
+ const expired=put();now+=preparationTtlMs+1;assert.equal(cache.takeDetailed('parent',expired,key,'3').reason,'expired_or_evicted');
 });
 
 test('SDP-ready wait uses preparation finishing after audio, with a bounded abortable grace period',async()=>{

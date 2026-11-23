@@ -7,6 +7,7 @@ import {browserPrivacy} from './browserPrivacy.mjs';
 import {subscribeMemoryContext} from './memoryContext.mjs';
 import {createVoicePreparation} from './voicePreparation.mjs';
 import {voicePreparationCandidates} from './voicePreparationCandidates.mjs';
+import {voicePreparationEligible} from './voicePreparationPolicy.mjs';
 import type {VoiceProps} from './ProfileVoice';
 
 export function useVoicePreparation(entry:VoiceProps|null,active:boolean){
@@ -16,7 +17,9 @@ export function useVoicePreparation(entry:VoiceProps|null,active:boolean){
  const [revision,refresh]=useState(0);
  const latest=useRef(getAccessTokenSilently);latest.current=getAccessTokenSilently;
  const studentId=entry?.profile.id,subject=user?.sub;
- const enabled=isAuthenticated&&!!subject&&!!entry&&!entry.onboarding&&entry.mode!=='profile'&&family.cloud&&!family.loading&&!family.error&&!history.loading&&!history.error&&!!studentId&&family.students.some(student=>student.id===studentId);
+ // History is read and authorized by the server. A slow/erroring browser
+ // history request must not prevent preparing the student's opening context.
+ const enabled=voicePreparationEligible({authenticated:isAuthenticated,subject,entry,family});
  const mode=entry?.mode||'planning',language=entry?.language,role=entry?.role;
  // Saved profile/history changes invalidate an old handle before idle refresh.
  // Organization jobs and edits also notify through memoryContext; other-device

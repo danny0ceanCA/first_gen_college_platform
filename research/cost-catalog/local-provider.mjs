@@ -10,6 +10,22 @@ import {requestsCoa} from '../../server/coa-evidence.mjs';
 import {lookupUcsfProgram} from './ucsf-program-lookup.mjs';
 const fold=s=>String(s||'').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[-–]/gu,' ');
 const canonical=costCampusName;
+function focusCatalogComponent(result,aspect,language){
+ const original=result.voiceBrief.findings[0],component=original?.budget?.components.find(item=>item.key===aspect&&item.role==='component');
+ if(component?.amount==null)return null;
+ const es=language==='es',label=aspect==='tuition_fees'?(es?'Matrícula y cuotas anuales':'Annual tuition and fees'):(es?'Vivienda para el año académico':'Academic-year housing');
+ const answer=`${label}: USD $${component.amount.toLocaleString('en-US',{maximumFractionDigits:2})}; ${original.budget.year}; ${original.budget.population}. ${original.budget.sourceCitation}`;
+ const boundary=aspect==='tuition_fees'?(es?'Solo el subtotal de matrícula y cuotas; no incluye otros cargos indicados por separado.':'Tuition-and-fees subtotal only; other separately listed charges are not included.'):'';
+ const qualification=[original.qualification,component.qualification,boundary].filter(Boolean).join(' ');
+ result.voiceBrief.findings=[{...original,aspect,answer,qualification,budget:null}];
+ result.voiceBrief.answer=answer;result.voiceBrief.qualification=qualification;
+ // Full budgets remain in the catalog and the table's earlier report lineage.
+ // Tool text and speech evidence must answer the same focused question.
+ result.text=answer+' '+qualification;result.parts=[{text:result.text}];
+ delete result.catalogAdditionalDetails;
+ return result;
+}
+const feeReuseInput=input=>({...input,reusedEvidence:(input.reusedEvidence||[]).map(entry=>({...entry,findings:entry.findings.filter(f=>f.aspect==='tuition_fees')})).filter(entry=>entry.findings.length)});
 export function assertLocalCatalogEnvironment(env){
  const url=new URL(env.RESEARCH_WORKER_DATABASE_URL||'http://invalid');
  if(env.NODE_ENV!=='development'||url.protocol!=='postgresql:'||url.hostname!=='127.0.0.1'||url.port!=='55480'||url.pathname!=='/origen_decisions_local_20261107')throw Error('isolated_local_catalog_worker_required');
@@ -30,16 +46,18 @@ export function createLocalCostLookup({query,emit=()=>{},publication='local'}){
    /\b(?:eligib\w*|awards?|beca|scholarship|grant|aid offer|financial aid|ayuda financiera)\b/u.test(q))return defer('request_outside_catalog');
   const campuses=researchTaskEntities(input.visualComparisonCampus|| (input.lookupInstitutions?.length?input.lookupInstitutions:input.institution)).map(canonical);
   if(!campuses.length||campuses.some(c=>!c))return defer('campus_unmatched');
+  const aspects=requestedResearchAspects(question);
+  const feeOnly=!requestsCoa(question)&&aspects.length===1&&aspects[0]==='tuition_fees';
   if(campuses.length===1&&campuses[0]==='UC San Francisco'){
-   const result=await lookupUcsfProgram({input,query,view,publication});
-   if(result){const retained=input.comparisonAddition?mergeComparisonAddition(result,input):retainVerifiedResearch(result,input);report({outcome:'hit',reason:'named_ucsf_program',campuses,findings:retained.voiceBrief.findings.length});return retained;}
+   let result=await lookupUcsfProgram({input,query,view,publication});
+   if(result&&feeOnly){result=focusCatalogComponent(result,'tuition_fees',language);if(!result)return defer('requested_component_unavailable');}
+   const reuseInput=feeOnly?feeReuseInput(input):input;
+   if(result){const retained=input.comparisonAddition?mergeComparisonAddition(result,reuseInput):retainVerifiedResearch(result,reuseInput);report({outcome:'hit',reason:'named_ucsf_program',campuses,findings:retained.voiceBrief.findings.length});return retained;}
    return defer('ucsf_program_or_scope_unclear');
   }
   if(/\b(?:graduate|masters?|doctoral|posgrado|maestria|doctorado|part time|tiempo parcial)\b/u.test(q))return defer('request_outside_catalog');
   const campusHousing=campusHousingRequest(question);
   const housing=campusHousing?.scenario||costHousingScenario(question)||(/\b(?:residence halls?|dorms?|residencias? universitarias?)\b/u.test(q)?'on_campus':undefined);
-  const aspects=requestedResearchAspects(question);
-  const feeOnly=!requestsCoa(question)&&aspects.length===1&&aspects[0]==='tuition_fees';
   // Missing personal scope is a labelled comparison, not a reason to search
   // the web for figures that already exist. Never assert a personal choice.
   const family=/\b(?:with (?:family|parents|relatives)|con (?:familia|familiares|padres))\b/u.test(q);
@@ -106,19 +124,16 @@ export function createLocalCostLookup({query,emit=()=>{},publication='local'}){
     result.voiceBrief.qualification+=' '+eligibility;result.text+='\n'+eligibility;
    }
    if(!requestsCoa(question)&&aspects.length===1&&['tuition_fees','housing'].includes(aspects[0])){
-    const original=result.voiceBrief.findings[0],component=original.budget.components.find(item=>item.key===aspects[0]&&item.role==='component');
-    if(component?.amount==null)return null;
-    const label=aspects[0]==='tuition_fees'?(es?'Matrícula y cuotas anuales':'Annual tuition and fees'):(es?'Vivienda para el año académico':'Academic-year housing');
-    const answer=`${label}: USD $${component.amount.toLocaleString('en-US',{maximumFractionDigits:2})}; ${original.budget.year}; ${original.budget.population}. ${original.budget.sourceCitation}`;
-    const qualification=[original.qualification,component.qualification].filter(Boolean).join(' ');
-    result.voiceBrief.findings=[{...original,aspect:aspects[0],answer,qualification,budget:null}];
-    result.voiceBrief.answer=answer;result.voiceBrief.qualification=qualification;
+    if(!focusCatalogComponent(result,aspects[0],language))return defer('requested_component_unavailable');
    }
    selected.push(result);
   }
   let result=combineCatalogResults(selected,language);if(!result?.voiceBrief)return null;
   if(uncertain){result.voiceBrief.nextStep=language==='es'?'¿Alquilaría o viviría con familiares?':'Would the student rent or live with family?';}
-  result=input.comparisonAddition?mergeComparisonAddition(result,input):retainVerifiedResearch(result,input);
+  // A previous comparison is display history, not an instruction to recap its
+  // living-cost totals when the current question asks only for tuition/fees.
+  const reuseInput=feeOnly?feeReuseInput(input):input;
+  result=input.comparisonAddition?mergeComparisonAddition(result,reuseInput):retainVerifiedResearch(result,reuseInput);
   report({outcome:'hit',reason:'matched',campuses:[...new Set(campuses)],findings:result.voiceBrief?.findings.length||0});
   return {...result,...(publication==='production'?{catalogPublication:'production'}:{catalogLocalTesting:true})};
  };

@@ -1,10 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildOpeningBrief,openingBriefInstructions,openingBriefLimit} from './voice-opening-brief.mjs';
+import {buildOpeningBrief,openingBriefInstructions,openingBriefLimit,openingNeedsHistorySearch} from './voice-opening-brief.mjs';
 import {studentLiveInstructions,studentLiveUpdate} from './student-live-session.mjs';
 import {voicePayloadCases} from '../scripts/voice-payload-report.mjs';
 
 const base=()=>({mode:'planning',role:'parent',routeConversations:true,targetConfirmed:true,studentId:'a',caller:{firstName:'Daniel'},profile:{id:'a',name:'Aiden',school:'Community college',goals:'Exploring transfer, not decided'},memory:[{id:'s',studentId:'a',date:'2026-11-01',summary:'A parent asked about essay ideas.'}],studentBrief:{memories:[],suppressedSummaryIds:[]}});
+for(const [language,question]of [['en','What did we discuss about his essay?'],['es','¿Qué hablamos de su ensayo?']])test(`${language}: familiarity uses the brief immediately while focused questions retain targeted history search`,()=>{
+ const input={...base(),language};
+ assert.equal(openingNeedsHistorySearch(input),false);
+ assert.equal(openingNeedsHistorySearch({...input,continuity:[{role:'assistant',text:'Whom is this about?'},{role:'user',text:'  '}]}),false);
+ const brief=buildOpeningBrief(input);assert.match(JSON.stringify(brief),/A parent asked about essay ideas/);
+ assert.equal(openingNeedsHistorySearch({...input,continuity:[{role:'user',text:question}]}),true);
+ assert.equal(openingNeedsHistorySearch({...input,workspaceFocus:{kind:'topic',topic:'applications',studentId:'a'}}),true);
+});
 test('brief preserves the caller/student distinction, source and uncertainty in both languages',()=>{
  for(const language of ['en','es']){
   const input={...base(),language};input.openingBrief=buildOpeningBrief(input);

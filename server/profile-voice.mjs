@@ -1,4 +1,4 @@
-import {buildOpeningBrief} from './voice-opening-brief.mjs';
+import {buildOpeningBrief,openingNeedsHistorySearch} from './voice-opening-brief.mjs';
 import {voiceContextTiming} from './voice-context-timing.mjs';
 import {recommendationsEnabled} from './recommendation-contract.mjs';
 import {recommendationVoiceAvailable,recommendationVoiceTools,recommendationVoiceInstructions} from './recommendation-voice-tools.mjs';
@@ -194,18 +194,20 @@ export function createProfileVoiceHandler(env, request = fetch, log = ()=>{}, da
       if(input.workspaceFocus&&(!req.origenAuthorized||!['planning','finance','loans','admissions'].includes(input.mode)||input.workspaceFocus.studentId!==input.studentId||input.routeConversations&&!input.targetConfirmed))return send(400,{error:'invalid_workspace_focus'});
       const neutralParent=input.role==='parent'&&input.routeConversations===true&&input.targetConfirmed===false&&input.studentId===undefined&&!input.workspaceFocus;
       if(preparing&&(!req.origenAuthorized||input.onboarding===true||!['planning','finance','loans','admissions'].includes(input.mode)||(input.studentId===undefined||input.routeConversations&&!input.targetConfirmed)&&!neutralParent))return send(400,{error:'invalid_preparation'});
-      if(preparing&&env.ORIGEN_VOICE_PREPARATION!=='true')return send(200,{preparedContextId:null});
+      if(preparing&&env.ORIGEN_VOICE_PREPARATION!=='true'){contextTiming.preparation('preparing',{operation:'prepare',reason:'disabled'});return send(200,{preparedContextId:null});}
       // These sources can be edited/revoked by another account. Always resolve
       // focused coordinator guidance and responses through their current guards.
-      if(preparing&&['coordinator-guidance','review-response'].includes(input.workspaceFocus?.kind))return send(200,{preparedContextId:null});
+      if(preparing&&['coordinator-guidance','review-response'].includes(input.workspaceFocus?.kind)){contextTiming.preparation('preparing',{operation:'prepare',reason:'focused_context'});return send(200,{preparedContextId:null});}
       // Background preparation yields to active requests, leaving one slot for
       // an actual call. Never queue speculative work ahead of voice startup.
-      if(preparing&&active>2)return send(200,{preparedContextId:null});
+      if(preparing&&active>2){contextTiming.preparation('preparing',{operation:'prepare',reason:'capacity'});return send(200,{preparedContextId:null});}
       const preparationKey=voicePreparationKey(input),prepareEnabled=env.ORIGEN_VOICE_PREPARATION==='true'&&req.origenAuthorized;
       const versionBefore=prepareEnabled&&(preparing||input.preparedContextId)?await measure('version',()=>voiceContextVersion(database,req.origenIdentity.sub,{forPreparation:true})):undefined;
-      if(preparing&&versionBefore===undefined)return send(200,{preparedContextId:null});
-      const cached=prepareEnabled&&!preparing&&input.preparedContextId?preparations.take(req.origenIdentity.sub,input.preparedContextId,preparationKey,versionBefore):undefined;
-      contextTiming.preparation(preparing?'preparing':cached?'hit':input.preparedContextId?'miss':'cold');
+      if(preparing&&versionBefore===undefined){contextTiming.preparation('preparing',{operation:'prepare',reason:'revision_unavailable'});return send(200,{preparedContextId:null});}
+      const preparationResult=prepareEnabled&&!preparing&&input.preparedContextId?preparations.takeDetailed(req.origenIdentity.sub,input.preparedContextId,preparationKey,versionBefore):undefined;
+      const cached=preparationResult?.value;
+      contextTiming.preparation(preparing?'preparing':cached?'hit':input.preparedContextId?'miss':'cold',{
+        reason:preparationResult?.reason||'not_requested',ageMs:preparationResult?.ageMs,operation:preparing?'prepare':updating?'update':'start'});
       input.housingPlan=undefined;
       if(cached){input={...input,...cached.context};storedRole=cached.storedRole;if(input.studentId!==undefined)await req.bindDiagnosticOperation?.('voice',input.studentId);}
       if(!cached){
@@ -214,7 +216,6 @@ export function createProfileVoiceHandler(env, request = fetch, log = ()=>{}, da
       if(req.origenAuthorized){
         // Saved context is server-owned; callers may only supply an unsaved setup draft.
         input.memory=[];input.plans=[];delete input.workspace;input.students=[];
-        if(['planning','finance','loans','admissions'].includes(input.mode)&&input.studentId!==undefined&&(!input.routeConversations||input.targetConfirmed))input.studentBrief=await measure('memory',()=>createMemoryRepository(database)(req.origenIdentity.sub,{action:'load',studentId:input.studentId}));
         let family;
         try{family=await measure('profile',()=>createFamilyRepository(database)(req.origenIdentity.sub,{action:'load'}));storedRole=family.account.role||'unknown';input.experience={usedApp:!!family.account.firstName||family.account.usedVoice,usedVoice:family.account.usedVoice};}catch{return send(503,{error:'history_unavailable'});}
         const informational=['planning','finance','loans','admissions'].includes(input.mode);
@@ -226,11 +227,15 @@ export function createProfileVoiceHandler(env, request = fetch, log = ()=>{}, da
           if(input.studentId!==undefined&&input.studentId!==null){
             const selected=family.students.find(s=>s.id===input.studentId);
             if(!selected)return send(404,{error:'student_not_found'});
-            if(!input.routeConversations||input.targetConfirmed){input.profile=selected;if(input.studentBrief)input.studentBrief.profile={goals:selected.goals,needs:selected.needs,interest:selected.interest};}
+            if(!input.routeConversations||input.targetConfirmed)input.profile=selected;
           }
         }
         if(input.studentId!==undefined&&(!input.routeConversations||input.targetConfirmed)){
           if(input.studentId!==null&&(typeof input.studentId!=='string'||!input.studentId||input.studentId.length>128))return send(400,{error:'invalid_request'});
+          // Both repositories serialize on the same account guard. Keep reads
+          // ordered instead of competing for connections behind that lock.
+          if(informational)input.studentBrief=await measure('memory',()=>createMemoryRepository(database)(req.origenIdentity.sub,{action:'load',studentId:input.studentId}));
+          if(input.studentBrief)input.studentBrief.profile={goals:input.profile?.goals,needs:input.profile?.needs,interest:input.profile?.interest};
           try{
             const history=await measure('history',()=>createHistoryRepository(database)(req.origenIdentity.sub,{action:'context',studentId:input.studentId,mode:input.mode},
               {includeContextWindow:informational&&!!input.studentId&&policy.retrieval&&env.ORIGEN_BACKGROUND_RESEARCH==='true'}));
@@ -255,7 +260,7 @@ export function createProfileVoiceHandler(env, request = fetch, log = ()=>{}, da
       if(input.studentBrief?.available){
         const selectedBrief=briefMemorySelection(input.studentBrief);
         const workspaceEntries=[...(input.workspace?.notes||[]),...(input.workspace?.conversationPoints||[])];
-        if(policy.retrieval)input.historicalEvidence=await measure('retrieval',()=>retrieveStudentHistory(database,req.origenIdentity.sub,{
+        if(policy.retrieval&&openingNeedsHistorySearch(input))input.historicalEvidence=await measure('retrieval',()=>retrieveStudentHistory(database,req.origenIdentity.sub,{
           studentId:input.studentId,...voiceHistoryQuery(input),continuity,
           excludeRefs:[...selectedBrief.map(m=>m.ref),...workspaceEntries.map(n=>n.evidenceRef).filter(Boolean)],
           excludeSummaryIds:[...input.memory.map(m=>m.id),...selectedBrief.map(m=>m.summaryId),...workspaceEntries.map(n=>n.sourceSummaryId)].filter(Boolean),

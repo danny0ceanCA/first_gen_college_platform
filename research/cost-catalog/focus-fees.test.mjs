@@ -58,6 +58,10 @@ test('cost desk retains campuses through focus changes and answers excluded-livi
    assert.equal(fees.voiceBrief.nextStep,'','fee request must not reopen housing confirmation');
    assert.match(fees.voiceBrief.findings[0].answer,/20,289/);
    assert.match(fees.voiceBrief.findings[0].qualification,/insurance|fee composition|seguro|composición/);
+   assert.match(fees.text,/20,289/);
+   assert.ok(!fees.text.includes('49,692')&&!fees.text.includes('44,760'),'tool text must not reintroduce comparison totals');
+   assert.deepEqual(fees.parts,[{text:fees.text}],'direct tool text and parts match the focused brief');
+   assert.ok(!fees.catalogAdditionalDetails,'full living-cost report stays in the earlier table lineage');
    assert.equal(report.table.columns.length,4,'fee follow-up preserves all campus columns');
    const rows=researchCostRows(report.table.rows,4,report.housingScenario);
    assert.ok(rows.find(r=>r.id==='total_budget').cells.every(cell=>cell.value));
