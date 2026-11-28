@@ -1,9 +1,10 @@
 import {progressEnabled,observeProfile} from './progress-history.mjs';
 import {onboardingUUID,recordOnboardingSave} from './onboarding-events.mjs';
 import {safeErrorCode} from './api-logging.mjs';
+import {readUtf8Body} from './request-body.mjs';
 import {accountClosed} from './account-lifecycle.mjs';
 import {guardAccountTransaction} from './account-guard.mjs';
-import {sharedColumns} from './account-links.mjs';
+import {readFamilyProfiles,sharedColumns} from './family-profiles.mjs';
 const profileFields={name:100,stage:40,interest:2000,gpa:30,color:40,institutions:2000,entryTerm:2000,school:2000,activities:2000,goals:2000,needs:2000,notes:2000};
 const columns=['name','stage','interest','gpa','color','institutions','entry_term','school','activities','goals','needs','notes'];
 const stages=['','9th grade','10th grade','11th grade','12th grade','Community college','College'];
@@ -100,7 +101,14 @@ export function createFamilyRepository(database,env=process.env){
    if(input.action==='import'){
     const receipt=await client.query('INSERT INTO origen_local_imports(account_id,source) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING source',[owner,input.source]);
     if(receipt.rows.length){
-     for(const student of input.students)await saveStudent(student,true);
+     // A device may predate a deletion on another device. The account lock
+     // keeps this check and import ordered with family deletions.
+     if(input.students.length){
+      const deleted=await client.query(`SELECT record_id FROM origen_deletion_journal
+       WHERE account_id=$1 AND kind='student' AND record_id=ANY($2::text[])`,[owner,input.students.map(student=>student.id)]);
+      const deletedIds=new Set(deleted.rows.map(row=>row.record_id));
+      for(const student of input.students)if(!deletedIds.has(student.id))await saveStudent(student,true);
+     }
      await client.query("UPDATE origen_accounts SET first_name=CASE WHEN first_name='' THEN $2 ELSE first_name END, email=CASE WHEN email='' THEN $3 ELSE email END, updated_at=now() WHERE id=$1",[owner,input.account.firstName,input.account.email]);
      if(input.account.role)await client.query('UPDATE origen_accounts SET role=COALESCE(role,$2) WHERE id=$1',[owner,input.account.role]);
     }
@@ -110,8 +118,7 @@ export function createFamilyRepository(database,env=process.env){
    if(input.action==='voice-used'||input.action==='welcome-heard')await client.query('UPDATE origen_accounts SET voice_used_at=now(),updated_at=now() WHERE id=$1 AND voice_used_at IS NULL',[owner]);
    if(input.action==='welcome-heard')await client.query('UPDATE origen_accounts SET welcome_heard_at=now() WHERE id=$1 AND welcome_heard_at IS NULL',[owner]);
    const row=(await client.query('SELECT first_name,email,role,welcome_heard_at,voice_used_at FROM origen_accounts WHERE id=$1',[owner])).rows[0];
-   const sharedJoin=client.isolated?'LEFT JOIN LATERAL origen_shared_profile(m.id) s ON true':'LEFT JOIN origen_student_links l ON l.member_account_id=m.account_id AND l.member_student_id=m.id LEFT JOIN origen_students s ON s.account_id=l.owner_account_id AND s.id=l.owner_student_id';
-   const students=(await client.query(`SELECT m.id,${sharedColumns.map(c=>`COALESCE(s.${c},m.${c}) AS "${c==='entry_term'?'entryTerm':c}"`).join(',')},m.needs,m.notes FROM origen_students m ${sharedJoin} WHERE m.account_id=$1 ORDER BY m.created_at,m.id`,[owner])).rows;
+   const students=await readFamilyProfiles(client,owner);
    await client.query('COMMIT');transaction=false;
    return {account:{firstName:row.first_name,email:row.email,...(row.role?{role:row.role}:{}),welcomeHeard:!!row.welcome_heard_at,usedVoice:!!row.voice_used_at},students};
   }catch(error){if(transaction)await client.query('ROLLBACK').catch(()=>{});throw error;}
@@ -128,7 +135,8 @@ export function createFamilyHandler(database,repository=database?createFamilyRep
   if(!repository)return send(503,{error:'database_not_ready'});
   if(!req.headers['content-type']?.startsWith('application/json'))return send(415,{error:'json_required'});
   try{
-   let raw='';for await(const chunk of req){raw+=chunk;if(Buffer.byteLength(raw)>2_000_000)return send(413,{error:'request_too_large'});}
+   const raw=await readUtf8Body(req,2_000_000);
+   if(raw===null)return send(413,{error:'request_too_large'});
    let input;try{input=JSON.parse(raw);}catch{return send(400,{error:'invalid_family_request'});}
    const operation=validateFamily(input);
    const result=await repository(req.origenIdentity.sub,operation);

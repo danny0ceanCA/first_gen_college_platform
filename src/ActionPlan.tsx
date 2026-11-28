@@ -2,6 +2,7 @@ import RecommendationSuggestion from './RecommendationSuggestion';
 import RecommendationEvaluation from './RecommendationEvaluation.tsx';
 import {PrivateFollowUpUpdates} from './PrivateFollowUpUpdates';
 import {browserPrivacy} from './browserPrivacy.mjs';
+import {forgetIncludesDraft,forgetIncludesStudent} from './planDraftPrivacy';
 import type {ReviewResponseReference} from './reviewResponseConnection.mjs';
 import {notifyMemoryContext,subscribeMemoryContext} from './memoryContext.mjs';
 import WorkspaceTalkButton from './WorkspaceTalkButton';
@@ -20,7 +21,7 @@ type Step={recommendationSource?:{id:string;availability:'current'|'historical';
 type Plan={id:string;studentId:string|null;title:string;goal:string;category:string;status:'active'|'archived';version:number;summaryIds:string[];steps:Step[]};
 type Data={plans:Plan[];creationIds:string[];limited:boolean;supportsActions:boolean};
 export type ActionSeed={responseSource?:ReviewResponseReference;serial:string;studentId:string|null;noteId?:string;feedbackId?:string;version?:number;content:string;topic:string};
-type Draft={fromResponse?:{source:ReviewResponseReference;stepId:string};responseChecking?:boolean;requestId:string;steps:Step[];base?:Plan;title:string;category:string;fromNote?:{id:string;version:number;stepId:string};fromFeedback?:{id:string;version:number;stepId:string};accepted:boolean;editing:boolean;imported?:boolean};
+type Draft={seeded?:boolean;fromResponse?:{source:ReviewResponseReference;stepId:string};responseChecking?:boolean;requestId:string;steps:Step[];base?:Plan;title:string;category:string;fromNote?:{id:string;version:number;stepId:string};fromFeedback?:{id:string;version:number;stepId:string};accepted:boolean;editing:boolean;imported?:boolean};
 type Props={compact?:boolean;scopeStudentId?:string|null;studentId:string;name:string;role:'parent'|'student';language:'en'|'es';t:(a:string,b:string)=>string;seed:ActionSeed|null};
 export default function ActionPlan({compact=false,scopeStudentId,studentId,name,role,language,t,seed}:Props){
  const {user,getAccessTokenSilently}=useAuth0(),heading=useId();
@@ -45,40 +46,55 @@ export default function ActionPlan({compact=false,scopeStudentId,studentId,name,
  const showFull=!compact||expanded||!!draft;
  useEffect(()=>{const refresh=()=>setRetry(n=>n+1);window.addEventListener('origen-follow-up-changed',refresh);window.addEventListener('origen-recommendation-saved',refresh);return()=>{window.removeEventListener('origen-follow-up-changed',refresh);window.removeEventListener('origen-recommendation-saved',refresh);};},[]);
  useEffect(()=>subscribeMemoryContext(user?.sub,id=>{if(id===target)setRetry(n=>n+1);}),[user?.sub,target]);
- useEffect(()=>browserPrivacy.subscribe(()=>{loadVersion.current++;setData(null);setDrafts({});setLegacy(null);setMessages({});setLoading(false);setFailed(true);}),[]);
+ useEffect(()=>browserPrivacy.subscribe(event=>{
+  if(event.type==='end'){
+   loadVersion.current++;setData(null);setDrafts({});setLegacy(null);setMessages({});setLoading(false);setFailed(true);
+   return;
+  }
+  const forgotten=event.target;
+  if(!forgotten)return;
+  setDrafts(previous=>Object.fromEntries(Object.entries(previous).filter(([key,draft])=>
+   draft&&!forgetIncludesDraft(forgotten,JSON.parse(key)[1],draft))));
+  if(forgetIncludesStudent(forgotten,target)){
+   loadVersion.current++;setData(null);setMessages(previous=>({...previous,[scope]:''}));setRetry(n=>n+1);
+  }
+ }),[scope,target]);
  const scopeName=target===null?t('Family plan','Plan familiar'):name;
  const statuses={'not-started':t('Not started','Sin empezar'),'in-progress':t('In progress','En progreso'),complete:t('Done','Hecho'),deferred:t('Set aside','En pausa')};
  const date=(d:string)=>new Date(`${d}T12:00:00`).toLocaleDateString(language==='es'?'es-US':'en-US',{dateStyle:'medium'});
  async function request(body:Record<string,unknown>,signal?:AbortSignal):Promise<Data>{
-  const lease=browserPrivacy.capture(target===null?undefined:{studentId:target});
+  const lease=browserPrivacy.capture({studentId:target}),controller=new AbortController();
+  const stop=browserPrivacy.subscribe(event=>{
+   if(event.type==='end'||event.target&&forgetIncludesStudent(event.target,target))controller.abort();
+  });
   try{
   const token=await getAccessTokenSilently();let subject;try{subject=JSON.parse(atob(token!.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).sub;}catch{}
-  lease.assert();
+  lease.assert();controller.signal.throwIfAborted();
   if(!token||!user?.sub||subject!==user.sub)throw Error('account_changed');
-  const timeout=AbortSignal.timeout(20000),response=await apiFetch('/api/plans',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout});
-  const result=await response.json();lease.assert();if(!response.ok)throw Error(result.error||'plans_unavailable');
+  const timeout=AbortSignal.timeout(20000),response=await apiFetch('/api/plans',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify(body),signal:AbortSignal.any([lease.signal,controller.signal,timeout,...(signal?[signal]:[])])});
+  const result=await response.json();lease.assert();controller.signal.throwIfAborted();if(!response.ok)throw Error(result.error||'plans_unavailable');
   if(!Array.isArray(result.plans)||!Array.isArray(result.creationIds)||!result.supportsActions)throw Error('plans_unavailable');return result;
-  }finally{lease.release();}
+  }finally{stop();lease.release();}
  }
  useEffect(()=>{
   const controller=new AbortController(),version=loadVersion.current;let current=true;setLoading(true);setFailed(false);setData(null);
-  request({action:'load',studentId:target},controller.signal).then(result=>{if(current&&version===loadVersion.current)setData({scope,value:result});}).catch(()=>{if(current)setFailed(true);}).finally(()=>{if(current)setLoading(false);});
+  request({action:'load',studentId:target},controller.signal).then(result=>{if(current&&version===loadVersion.current)setData({scope,value:result});}).catch(()=>{if(current&&version===loadVersion.current)setFailed(true);}).finally(()=>{if(current&&version===loadVersion.current)setLoading(false);});
   return()=>{current=false;controller.abort();};
  },[scope,retry]);
  useEffect(()=>{
-  let current=true;setLegacy(null);
+  let current=true;const lease=browserPrivacy.capture({studentId:target});setLegacy(null);
   void(async()=>{if(!user?.sub||target===null){if(current)setLegacy({scope,batches:[],error:false});return;}
    const raw=localStorage.getItem(`origen.user.${user.sub}.plans.v1`),batches=legacyPlanBatches(raw?JSON.parse(raw):{},target);
    const result=await Promise.all(batches.map(async steps=>({requestId:await legacyCreationId(user.sub!,target,steps),steps})));
-   if(current)setLegacy({scope,batches:result,error:false});
-  })().catch(()=>{if(current)setLegacy({scope,batches:[],error:true});});return()=>{current=false;};
+   if(current&&lease.valid())setLegacy({scope,batches:result,error:false});
+  })().catch(()=>{if(current&&lease.valid())setLegacy({scope,batches:[],error:true});});return()=>{current=false;lease.release();};
  },[scope]);
  useEffect(()=>{
   if(!seed||lastSeed.current===seed.serial||seed.studentId!==null&&seed.studentId!==studentId)return;
   const nextScope=JSON.stringify([user?.sub,seed.studentId]);
   if(drafts[nextScope]&&!window.confirm(t('Replace the unfinished action draft?','¿Reemplazar el borrador de acción sin guardar?'))){lastSeed.current=seed.serial;return;}
   lastSeed.current=seed.serial;setFamilyFor(seed.studentId===null?studentId:null);
-  const id=crypto.randomUUID();setDrafts(prev=>({...prev,[nextScope]:{requestId:crypto.randomUUID(),steps:[{id,title:'',action:seed.responseSource?'':seed.content,notes:'',status:'not-started',dueDate:null,sources:[]}],title:t('My next steps','Mis próximos pasos'),category:seed.topic==='costs'?'financial':seed.topic==='transfer'?'transfer':seed.topic==='applications'?'applications':'education',fromResponse:seed.responseSource?{source:seed.responseSource,stepId:id}:undefined,responseChecking:!!seed.responseSource,fromFeedback:seed.feedbackId&&seed.version?{id:seed.feedbackId,version:seed.version,stepId:id}:undefined,fromNote:seed.noteId&&seed.version?{id:seed.noteId,version:seed.version,stepId:id}:undefined,accepted:false,editing:false}}));
+  const id=crypto.randomUUID();setDrafts(prev=>({...prev,[nextScope]:{seeded:true,requestId:crypto.randomUUID(),steps:[{id,title:'',action:seed.responseSource?'':seed.content,notes:'',status:'not-started',dueDate:null,sources:[]}],title:t('My next steps','Mis próximos pasos'),category:seed.topic==='costs'?'financial':seed.topic==='transfer'?'transfer':seed.topic==='applications'?'applications':'education',fromResponse:seed.responseSource?{source:seed.responseSource,stepId:id}:undefined,responseChecking:!!seed.responseSource,fromFeedback:seed.feedbackId&&seed.version?{id:seed.feedbackId,version:seed.version,stepId:id}:undefined,fromNote:seed.noteId&&seed.version?{id:seed.noteId,version:seed.version,stepId:id}:undefined,accepted:false,editing:false}}));
   requestAnimationFrame(()=>{section.current?.scrollIntoView({block:'start'});section.current?.focus({preventScroll:true});});
  },[seed?.serial]);
  // A response seed carries identity only. Fetch the exact suggestion for this
@@ -96,7 +112,9 @@ export default function ActionPlan({compact=false,scopeStudentId,studentId,name,
     if(!guard){guard=result.guard;setDrafts(prev=>prev[actionScope]?.requestId===pending.requestId?{...prev,[actionScope]:{...prev[actionScope]!,responseChecking:false,steps:prev[actionScope]!.steps.map(step=>step.id===pending.fromResponse!.stepId?{...step,action:result.response.suggestedAction}:step)}}:prev);}
    }catch{discard();}finally{checking=false;}
   };
-  void check();const timer=setInterval(()=>void check(),5000),unsubscribe=browserPrivacy.subscribe(discard);
+  void check();const timer=setInterval(()=>void check(),5000),unsubscribe=browserPrivacy.subscribe(event=>{
+   if(event.type==='end'||event.target&&forgetIncludesStudent(event.target,target))active=false;
+  });
   const resume=()=>void check();window.addEventListener('focus',resume);window.addEventListener('offline',discard);document.addEventListener('visibilitychange',resume);
   return()=>{active=false;clearInterval(timer);lease.release();unsubscribe();window.removeEventListener('focus',resume);window.removeEventListener('offline',discard);document.removeEventListener('visibilitychange',resume);};
  },[scope,draft?.fromResponse?.source.requestId,draft?.fromResponse?.source.responseVersion,draft?.requestId]);
@@ -124,8 +142,8 @@ export default function ActionPlan({compact=false,scopeStudentId,studentId,name,
  }
  async function mutate(body:Record<string,unknown>,clear=false){
   if(lock.current)return;lock.current=true;setBusy(true);const actionScope=scope;setMessages(prev=>({...prev,[actionScope]:''}));
-  try{const result=await request(body);if(user?.sub&&['create','update','delete'].includes(String(body.action)))notifyMemoryContext(user.sub,target);if(currentScope.current===actionScope){loadVersion.current++;setData({scope:actionScope,value:result});setFailed(false);}setMessages(prev=>({...prev,[actionScope]:t('Saved to your account.','Guardado en tu cuenta.')}));if(clear)setDrafts(prev=>({...prev,[actionScope]:undefined}));}
-  catch(error){setMessages(prev=>({...prev,[actionScope]:errorText(error instanceof Error?error.message:'')}));}finally{lock.current=false;setBusy(false);}
+  try{const result=await request(body);if(user?.sub&&['create','update','delete'].includes(String(body.action)))notifyMemoryContext(user.sub,target);if(currentScope.current===actionScope){loadVersion.current++;setData({scope:actionScope,value:result});setLoading(false);setFailed(false);}setMessages(prev=>({...prev,[actionScope]:t('Saved to your account.','Guardado en tu cuenta.')}));if(clear)setDrafts(prev=>({...prev,[actionScope]:undefined}));}
+  catch(error){if(!(error instanceof Error&&error.name==='AbortError'))setMessages(prev=>({...prev,[actionScope]:errorText(error instanceof Error?error.message:'')}));}finally{lock.current=false;setBusy(false);}
  }
  function start(base?:Plan,step?:Step){
   if(draft&&!window.confirm(t('Replace the unfinished action draft?','¿Reemplazar el borrador de acción sin guardar?')))return;

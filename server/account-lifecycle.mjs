@@ -4,6 +4,7 @@ import {safeErrorCode} from './api-logging.mjs';
 import {guardAccountTransaction} from './account-guard.mjs';
 import {recentlyAuthenticated} from './recent-auth.mjs';
 import {unlinkFamily} from './family-unlink.mjs';
+import {readFamilyProfiles} from './family-profiles.mjs';
 import {trustedIdentity} from './trusted-identity.mjs';
 import {isOnboardingTestAccount} from '../src/testAccount.mjs';
 export const subjectHash=subject=>createHash('sha256').update(subject).digest('hex');
@@ -29,7 +30,7 @@ export function createLifecycleRepository(database){return async(subject,input,i
    const representatives=(await c.query('SELECT first_name,work_email,job_role,created_at FROM origen_institution_representatives WHERE auth0_subject=$1',[subject])).rows;
    const memberships=(await c.query('SELECT institution_id,role FROM origen_institution_members WHERE auth0_subject=$1',[subject])).rows;
    const data={formatVersion:1,exportedAt:new Date().toISOString(),account:account?{firstName:account.first_name,email:account.email,role:account.role,createdAt:account.created_at}:null,
-    students:await rows('origen_students'),summaries:await rows('origen_conversation_summaries'),plans:await rows('origen_plans'),planSteps:await rows('origen_plan_steps'),planSources:await rows('origen_plan_sources'),planConversations:await rows('origen_plan_conversations'),representatives,memberships};
+    students:account?await readFamilyProfiles(c,account.id,{view:'export'}):[],summaries:await rows('origen_conversation_summaries'),plans:await rows('origen_plans'),planSteps:await rows('origen_plan_steps'),planSources:await rows('origen_plan_sources'),planConversations:await rows('origen_plan_conversations'),representatives,memberships};
    if((await c.query("SELECT table_name FROM information_schema.tables WHERE table_name='origen_login_activity'")).rows.length)data.activity={logins:await rows('origen_login_activity'),voice:await rows('origen_voice_activity')};
    if((await c.query("SELECT table_name FROM information_schema.tables WHERE table_name='origen_voice_quality_events'")).rows.length)data.voiceQuality=await rows('origen_voice_quality_events');
    if((await c.query("SELECT table_name FROM information_schema.tables WHERE table_name='origen_onboarding_attempts'")).rows.length)data.onboarding={attempts:await rows('origen_onboarding_attempts'),events:await rows('origen_onboarding_events')};

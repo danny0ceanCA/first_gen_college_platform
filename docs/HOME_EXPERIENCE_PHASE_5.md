@@ -40,7 +40,7 @@ This phase does not send a message, attach a sheet, email an institution, or gra
 - Migration **033_workspace_sheets.sql** adds account-owned sheets and content-free create-retry receipts. Deploy after the earlier migrations, including 031 and 032.
 - The authenticated `POST /api/workspace-sheets` handler supports load, prepare, create, update, and delete. Every operation resolves the authenticated account and verifies the exact requested student or family scope.
 - Updates and deletes require the saved version. Create receipts retain a SHA-256 digest to prevent delayed retries from recreating a deleted sheet. Receipts contain no sheet text and are deleted with the account.
-- Limits include 100 saved sheets per account, 40 document entries, 20 sources, six comparison options, a 65,000-character content limit, and a 120 KB request-body limit.
+- Limits include 100 saved sheets per account, 40 document entries, 20 sources and six comparison options. A reviewed sheet can contain up to 65,000 UTF-16 units of serialized JSON. The request body allows 197,048 bytes so multilingual sheets fit the same document limit.
 - Responses use `Cache-Control: no-store`. Request logging uses the known route name and does not log the body. Saved sheets are included in the existing account export; account/student foreign keys cascade deletion.
 - Exported HTML escapes user text and includes a restrictive content security policy. Print frames are removed after printing, on scope cleanup, or by a fallback timer.
 

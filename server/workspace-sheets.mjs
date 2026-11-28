@@ -1,7 +1,12 @@
 import {createHash} from 'node:crypto';
 import {guardAccountTransaction} from './account-guard.mjs';
 import {safeErrorCode} from './api-logging.mjs';
-import {validateSheet,safeSheetURL} from '../src/workspaceSheets.mjs';
+import {readFamilyProfiles} from './family-profiles.mjs';
+import {readUtf8Body} from './request-body.mjs';
+import {validateSheet,safeSheetURL,maxSheetLength} from '../src/workspaceSheets.mjs';
+// JSON.stringify counts UTF-16 units. Each unit needs at most three UTF-8
+// bytes; the remaining bytes cover the bounded student ID and request fields.
+export const sheetRequestByteLimit=maxSheetLength*3+2048;
 const fail=(status,message)=>Object.assign(new Error(message),{status});
 const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v);
 export function validateSheetRequest(value){
@@ -24,7 +29,13 @@ export function createSheetRepository(database){return async(subject,raw)=>{
  try{
   await c.query('BEGIN');await guardAccountTransaction(c,subject);
   const account=(await c.query('SELECT id FROM origen_accounts WHERE auth0_subject=$1 FOR UPDATE',[subject])).rows[0];if(!account)throw fail(404,'account_not_found');const owner=account.id;
-  const student=input.studentId===null?null:(await c.query('SELECT id,goals FROM origen_students WHERE account_id=$1 AND id=$2',[owner,input.studentId])).rows[0];if(input.studentId!==null&&!student)throw fail(404,'student_not_found');
+  let student;
+  if(input.studentId!==null){
+   const rows=input.action==='prepare'&&input.includeGoal
+    ?await readFamilyProfiles(c,owner,{studentId:input.studentId,view:'goal'})
+    :(await c.query('SELECT id FROM origen_students WHERE account_id=$1 AND id=$2',[owner,input.studentId])).rows;
+   student=rows[0];if(!student)throw fail(404,'student_not_found');
+  }
   if(input.action==='prepare'){
    const entries=[],sources=[];
    const addSources=rows=>{if(!input.includeSources)return;for(const s of rows||[]){const url=safeSheetURL(s.url);if(url&&!sources.some(x=>x.url===url)&&sources.length<20)sources.push({title:String(s.title||url).slice(0,200),url,checkedAt:s.checkedAt&&Number.isFinite(Date.parse(s.checkedAt))?new Date(s.checkedAt).toISOString():null});}};
@@ -63,6 +74,9 @@ export function createSheetHandler(database){const run=createSheetRepository(dat
  if(req.url?.split('?')[0]!=='/api/workspace-sheets')return next();
  const send=(status,data)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
  if(!req.origenAuthorized||!req.origenIdentity?.sub)return send(401,{error:'authentication_required'});if(req.method!=='POST')return send(405,{error:'method_not_allowed'});if(!req.headers['content-type']?.startsWith('application/json'))return send(415,{error:'json_required'});
- try{let raw='';for await(const chunk of req){raw+=chunk;if(Buffer.byteLength(raw)>120000)return send(413,{error:'too_large'});}let input;try{input=JSON.parse(raw);}catch{return send(400,{error:'invalid_sheet'});}return send(200,await run(req.origenIdentity.sub,input));}
+ try{const raw=await readUtf8Body(req,sheetRequestByteLimit);
+  if(raw===null)return send(413,{error:'too_large'});
+  let input;try{input=JSON.parse(raw);}catch{return send(400,{error:'invalid_sheet'});}
+  return send(200,await run(req.origenIdentity.sub,input));}
  catch(error){const known=[400,403,404,409].includes(error.status);if(!known)req.log?.({event:'api_error',code:safeErrorCode(error)});return send(known?error.status:503,{error:known?error.message:'sheets_unavailable'});}
 };}

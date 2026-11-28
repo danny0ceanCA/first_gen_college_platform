@@ -70,7 +70,14 @@ export default function WorkspaceSheetStudio({studentId,name,role,language,t}:Pr
    validateSheet(sheet);if(currentScope.current===key){update(sheet);setChoices(null);message(t('Selected items added as editable copies. Review before saving or exporting.','Se agregaron copias editables. Revisa antes de guardar o exportar.'));}
   }catch(error){if(currentScope.current===key)message(errorText(error instanceof Error?error.message:''));}finally{lock.current=false;setBusy(false);}
  }
- function review(){try{validateSheet(draft!.sheet);setPreview(scope);setChoices(null);setInquiry(null);setDrafts(prev=>({...prev,[scope]:{...draft!,reviewed:false}}));message(t('Review exactly what this sheet contains, then check the confirmation below.','Revisa lo que contiene la hoja y marca la confirmación de abajo.'));}catch{message(t('Complete the title and each added entry. Use HTTPS sources, valid amounts, and no more than 40 entries or 20 sources. Remove empty entries you do not need.','Completa el título y cada entrada. Usa fuentes HTTPS, montos válidos y un máximo de 40 entradas o 20 fuentes. Elimina las entradas vacías que no necesites.'));}}
+ function review(){
+  try{
+   const sheet=validateSheet(draft!.sheet);
+   setPreview(scope);setChoices(null);setInquiry(null);
+   setDrafts(prev=>({...prev,[scope]:{...draft!,sheet,reviewed:false}}));
+   message(t('Review exactly what this sheet contains, then check the confirmation below.','Revisa lo que contiene la hoja y marca la confirmación de abajo.'));
+  }catch{message(t('Complete the title and each added entry. Use HTTPS sources, valid amounts, and no more than 40 entries or 20 sources. Remove empty entries you do not need.','Completa el título y cada entrada. Usa fuentes HTTPS, montos válidos y un máximo de 40 entradas o 20 fuentes. Elimina las entradas vacías que no necesites.'));}
+ }
  function download(format:'html'|'txt'){
   if(!draft?.reviewed)return;const blob=new Blob([format==='html'?sheetHTML(draft.sheet):sheetText(draft.sheet)],{type:format==='html'?'text/html;charset=utf-8':'text/plain;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`origen-${draft.sheet.kind}.${format}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
  }

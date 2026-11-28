@@ -1,10 +1,11 @@
 export const sheetKinds=['meeting','colleges','checklist','aid'];
+export const maxSheetLength=65_000;
 export const sheetTitles={meeting:['Counselor meeting preparation','Preparación para una reunión con consejería'],colleges:['College comparison','Comparación de universidades'],checklist:['Application checklist','Lista de solicitudes'],aid:['Financial aid comparison','Comparación de ayuda económica']};
 export function blankSheet(kind,language='en'){
  return {kind,language,title:sheetTitles[kind][language==='es'?1:0],person:'',goal:'',entries:[],sources:[],colleges:[],offers:[]};
 }
 const fail=()=>{throw Object.assign(new Error('invalid_sheet'),{status:400});};
-const str=(value,max,required=false)=>{if(typeof value!=='string'||value.length>max||required&&!value.trim())fail();return value.trim();};
+const str=(value,max,required=false)=>{if(typeof value!=='string'||value.length>max||/[\u0000\p{Surrogate}]/u.test(value)||required&&!value.trim())fail();return value.trim();};
 const array=(value,max,fn)=>{if(!Array.isArray(value)||value.length>max)fail();return value.map(fn);};
 export const safeSheetURL=value=>{if(typeof value!=='string'||value.length>2000)return '';try{const u=new URL(value);return u.protocol==='https:'&&!u.username&&!u.password?u.href:'';}catch{return '';}};
 const amount=value=>{if(value===null)return null;if(typeof value!=='number'||!Number.isFinite(value)||value<0||value>1000000||Math.abs(value*100-Math.round(value*100))>0.00001)fail();return value;};
@@ -16,7 +17,7 @@ export function validateSheet(input){
  colleges:array(input.colleges,6,c=>{if(!c||typeof c!=='object')fail();return ({name:str(c.name,160),program:str(c.program,300),location:str(c.location,200),format:str(c.format,200),cost:str(c.cost,300),requirements:str(c.requirements,1000),questions:str(c.questions,1000),url:c.url? safeSheetURL(c.url)||fail():''});}),
  offers:array(input.offers,6,o=>{if(!o||typeof o!=='object')fail();return ({name:str(o.name,160),period:str(o.period,100),cost:amount(o.cost),grants:amount(o.grants),scholarships:amount(o.scholarships),loans:amount(o.loans),workStudy:amount(o.workStudy),url:o.url?safeSheetURL(o.url)||fail():''});})};
  if(result.kind!=='colleges'&&result.colleges.length||result.kind!=='aid'&&result.offers.length)fail();
- if(JSON.stringify(result).length>65000)fail();return result;
+ if(JSON.stringify(result).length>maxSheetLength)fail();return result;
 }
 // Unknown amounts remain unknown; loans and work-study never reduce gift-aid cost.
 export function offerNetCost(offer){return [offer.cost,offer.grants,offer.scholarships].some(v=>v===null)?null:Math.round((offer.cost-offer.grants-offer.scholarships)*100)/100;}

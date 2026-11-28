@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Readable} from 'node:stream';
 import {fixture} from './family-fixture.mjs';
+import {retrievalFixture} from './history-retrieval-fixture.mjs';
 
 import {createFamilyHandler,validateFamily} from './family.mjs';
 
@@ -67,6 +68,32 @@ test('one-time import preserves server edits and does not resurrect deleted stud
  }finally{await pool.end();}
 });
 
+test('a legacy device containing a previously deleted student can still open the family and import other students', {skip:!process.env.DATABASE_TEST_URL}, async t=>{
+ const f=await retrievalFixture();t.after(()=>f.close());
+ const removed={...student,id:'removed',name:'Previously deleted'};
+ const newStudent={...student,id:'new',name:'New student'};
+ await f.family('reader',{action:'save-student',student:removed});
+ await f.family('reader',{action:'delete-student',id:removed.id});
+ const legacy={action:'import',source:'web',account:{firstName:'Legacy',email:''},
+  students:[newStudent,removed,{...student,id:'alex',name:'Old device copy'}]};
+ const familyHandler=createFamilyHandler(f.db);
+ const openFamily=input=>f.as('reader',()=>request(familyHandler,input,{subject:'reader'}));
+ assert.equal((await openFamily({action:'load'})).status,200);
+ const {status,body:result}=await openFamily(legacy);
+ assert.equal(status,200);
+ assert.equal(result.account.firstName,'Synthetic');
+ assert.deepEqual(result.students.map(s=>s.id).sort(),['alex','new','sam']);
+ assert.equal(result.students.find(s=>s.id==='alex').name,'alex');
+ const load=()=>f.family('reader',{action:'load'});
+ assert.deepEqual(await load(),result);
+ await f.family('reader',{action:'delete-student',id:newStudent.id});
+ assert.deepEqual((await f.family('reader',legacy)).students.map(s=>s.id).sort(),['alex','sam']);
+ assert.deepEqual(await f.family('reader',{...legacy,source:'mobile',students:[removed]}),await load());
+ await assert.rejects(f.family('reader',{action:'save-student',student:removed}),{code:'23514'});
+ const other=await f.family('different-family',{...legacy,students:[removed]});
+ assert.deepEqual(other.students.map(s=>s.id),['removed']);
+});
+
 test('profile edits retain every supported field and account excludes unsupported personal fields',async()=>{
  const {pool,run}=await fixture();
  try{
@@ -95,11 +122,24 @@ test('invalid fields are rejected before opening a database connection',()=>{
  for(const input of [{action:'save-student',student:{...student,name:' '}},{action:'save-student',student:{...student,stage:'invented'}},{action:'save-student',student:{...student,gpa:'x'.repeat(31)}},{action:'save-account',account:{firstName:'Test',email:'invalid'}},{action:'import',source:'web',account:{firstName:'',email:''},students:[student,student]}])assert.throws(()=>validateFamily(input),{status:400});
 });
 
-async function request(handler,input,{authorized=true,subject='auth0|one'}={}){
- const req=Object.assign(Readable.from([JSON.stringify(input)]),{url:'/api/family',method:'POST',headers:{'content-type':'application/json'},origenAuthorized:authorized,origenIdentity:{sub:subject}});
+async function request(handler,input,{authorized=true,subject='auth0|one',chunks=[JSON.stringify(input)]}={}){
+ const req=Object.assign(Readable.from(chunks),{url:'/api/family',method:'POST',headers:{'content-type':'application/json'},origenAuthorized:authorized,origenIdentity:{sub:subject}});
  let status,body;await handler(req,{writeHead:code=>status=code,end:text=>body=JSON.parse(text)},()=>assert.fail('route'));
  return {status,body};
 }
+test('family names and academic goals survive fragmented UTF-8 profile saves',async t=>{
+ const {pool}=await fixture();t.after(()=>pool.end());
+ const handler=createFamilyHandler(pool);
+ const operation={action:'complete-onboarding',account:{firstName:'María',email:'',role:'parent'},
+  student:{...student,name:'José 李',goals:'Diseño 🎓'}};
+ const chunks=Array.from(Buffer.from(JSON.stringify(operation)),byte=>Buffer.from([byte]));
+ const written=await request(handler,operation,{chunks});
+ assert.equal(written.status,200);
+ const {body}=await request(handler,{action:'load'});
+ assert.equal(body.account.firstName,operation.account.firstName);
+ assert.equal(body.students[0].name,operation.student.name);
+ assert.equal(body.students[0].goals,operation.student.goals);
+});
 test('family handler requires gateway authentication and hides database details',async()=>{
  const handler=createFamilyHandler(null,()=>{throw new Error('private database credentials');});
  assert.equal((await request(handler,{action:'load'},{authorized:false})).status,401);

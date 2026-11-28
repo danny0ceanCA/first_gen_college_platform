@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {Readable} from 'node:stream';
 import {fixture} from './family-fixture.mjs';
-import {createSheetRepository,createSheetHandler,validateSheetRequest} from './workspace-sheets.mjs';
+import {retrievalFixture} from './history-retrieval-fixture.mjs';
+import {createLinksRepository} from './account-links.mjs';
+import {createSheetRepository,createSheetHandler,validateSheetRequest,sheetRequestByteLimit} from './workspace-sheets.mjs';
 import {createTopicRepository} from './topic-notes.mjs';
 import {createPlanRepository,validatePlan} from './plans.mjs';
 import {createHistoryRepository} from './history.mjs';
@@ -17,6 +19,56 @@ async function setup(t){
  return {...f,repo:createSheetRepository(f.pool),notes:createTopicRepository(f.pool),history:createHistoryRepository(f.pool),plans:(subject,input)=>createPlanRepository(f.pool,{})(subject,validatePlan(input))};
 }
 const create=(studentId='sofia')=>({action:'create',studentId,id:crypto.randomUUID(),reviewed:true,sheet:{...blankSheet('meeting'),entries:[{kind:'question',text:'Which courses transfer?',done:false}]}});
+test('a prepared worksheet uses the current linked academic goal and honors a cleared goal and unlink', {skip:!process.env.DATABASE_TEST_URL},async t=>{
+ const f=await retrievalFixture();t.after(()=>f.close());
+ const links=createLinksRepository(f.db),sheets=createSheetRepository(f.db);
+ const link=(sub,body)=>f.as(sub,()=>links(sub,body));
+ const goal=async(sub,id,includeGoal=true)=>(await f.as(sub,()=>sheets(sub,{action:'prepare',studentId:id,notes:[],actions:[],includeGoal,includeSources:false}))).goal;
+ const profile={...student,id:'alex',goals:'Invitation-time goal'};
+ await f.family('reader',{action:'save-student',student:profile});
+ const invite=await link('reader',{action:'create',studentId:profile.id,role:'student'});
+ const member=await link('other',{action:'accept',token:invite.token});
+ const memberId=member.studentId;
+ await f.family('reader',{action:'save-student',student:{...profile,goals:'Meta corregida por la familia'}});
+ assert.equal(await goal('other',memberId),'Meta corregida por la familia');
+ assert.equal(await goal('other',memberId,false),'');
+ assert.equal(await goal('other','alex'),'');
+ assert.equal(await goal('other',null),'');
+ await f.family('reader',{action:'save-student',student:{...profile,goals:''}});
+ assert.equal(await goal('other',memberId),'');
+ await link('other',{action:'unlink',id:member.links.find(row=>row.studentId===memberId).id});
+ await f.family('reader',{action:'save-student',student:{...profile,goals:'Private after unlink'}});
+ assert.equal(await goal('other',memberId),'');
+});
+
+test('a reviewed multilingual sheet at the document limit survives fragmented save, reload and retry', {skip:!process.env.DATABASE_TEST_URL},async t=>{
+ const f=await retrievalFixture();t.after(()=>f.close());const handler=createSheetHandler(f.db);
+ const post=async(input,cutCharacter)=>{
+  const bytes=Buffer.from(JSON.stringify(input)),split=bytes.indexOf(cutCharacter)+1;
+  assert.ok(split>0);
+  const req=Object.assign(Readable.from([bytes.subarray(0,split),bytes.subarray(split)]),{url:'/api/workspace-sheets',method:'POST',headers:{'content-type':'application/json'},origenAuthorized:true,origenIdentity:{sub:'reader'}});
+  let status,result;
+  await f.as('reader',()=>handler(req,{writeHead(code){status=code;},end(body){result=JSON.parse(body);}},()=>assert.fail('unexpected endpoint')));
+  assert.equal(status,200,result?.error);return result.sheets;
+ };
+ const input=create('alex');
+ input.sheet={...blankSheet('aid','es'),title:'¿Cuánto cuesta estudiar? 🎓',entries:Array.from({length:32},()=>({kind:'note',text:'学'.repeat(2000),done:false}))};
+ input.sheet.offers=[{name:'Universidad del Valle',period:'2026–27',cost:29942.17,grants:1250,scholarships:null,loans:0,workStudy:null,url:''}];
+ input.sheet.goal='Comparar "ayuda" y costos\nVerificar las condiciones.';
+ const overflow=JSON.stringify(input.sheet).length-65000;
+ assert.ok(overflow>0&&overflow<2000);
+ input.sheet.entries.at(-1).text=input.sheet.entries.at(-1).text.slice(overflow);
+ assert.equal(JSON.stringify(validateSheet(input.sheet)).length,65000);
+ assert.throws(()=>validateSheet({...input.sheet,goal:input.sheet.goal+'x'}),{status:400});
+ assert.ok(Buffer.byteLength(JSON.stringify(input))>120000);
+ const saved=await post(input,'学');
+ assert.deepEqual(saved[0].sheet,input.sheet);
+ const retried=await post(input,'🎓');assert.equal(retried.length,1);assert.equal(retried[0].version,1);
+ assert.deepEqual((await post({action:'load',studentId:'alex'},'a'))[0].sheet,input.sheet);
+ const updated={...blankSheet('aid','es'),title:'Becas e inscripción 🎓'};
+ const edit=await post({...input,action:'update',version:1,sheet:updated},'ó');
+ assert.deepEqual(edit[0].sheet,updated);assert.equal(edit[0].version,2);
+});
 test('saved sheets enforce owner and exact scope, survive reload, and protect stale writes and deleted retries',async t=>{
  const {repo}=await setup(t),input=create();
  let data=await repo('owner',input);assert.equal(data.sheets.length,1);assert.equal(data.sheets[0].version,1);assert.equal((await repo('owner',input)).sheets.length,1);
@@ -49,6 +101,7 @@ test('preparation copies only explicitly selected saved records from the exact a
 });
 test('sheet validation bounds content, requires review, rejects unsafe sources and invalid financial amounts',()=>{
  const input=create();assert.deepEqual(validateSheetRequest({...input,accountId:'forged'}).sheet,input.sheet);assert.equal(validateSheetRequest({...input,accountId:'forged'}).accountId,undefined);
+ for(const title of ['Private\u0000note','Unpaired\udc00'])assert.throws(()=>validateSheet({...input.sheet,title}),{status:400});
  for(const bad of [{...input,reviewed:false},{action:'load'},{...input,id:'bad'},{...input,sheet:{...input.sheet,sources:[{title:'Unsafe',url:'javascript:alert(1)',checkedAt:null}]}},{...input,sheet:{...input.sheet,entries:Array(41).fill(input.sheet.entries[0])}}])assert.throws(()=>validateSheetRequest(bad),{status:400});
  const offer={name:'College A',period:'2027–28',cost:25000,grants:5000,scholarships:3000,loans:5500,workStudy:2000,url:''};
  assert.equal(offerPeriodsMatch([offer,{...offer,period:'2028–29'}]),false);assert.equal(offerPeriodsMatch([offer,{...offer,period:''}]),false);assert.equal(offerPeriodsMatch([offer,{...offer}]),true);assert.match(sheetText({...blankSheet('aid'),offers:[{...offer,period:''}]}),/Attendance periods are missing/);assert.match(sheetHTML({...blankSheet('aid'),offers:[{...offer,period:''}]}),/Attendance periods are missing/);assert.equal(offerNetCost(offer),17000);assert.equal(offerNetCost({...offer,scholarships:null}),null);assert.equal(offerNetCost({...offer,cost:0,grants:0,scholarships:0}),0);
@@ -71,6 +124,9 @@ test('account export includes sheets and receipts; account and student deletion 
 test('sheet HTTP endpoint requires authentication, rejects oversized bodies, and sanitizes server failures',async()=>{
  const handler=createSheetHandler(null);
  async function call(body,authorized=true){let status,headers,data;const req=Readable.from([body]);Object.assign(req,{url:'/api/workspace-sheets',method:'POST',headers:{'content-type':'application/json'},origenAuthorized:authorized,origenIdentity:{sub:'owner'}});await handler(req,{writeHead(s,h){status=s;headers=h;},end(text){data=JSON.parse(text);}},()=>assert.fail());return {status,headers,data};}
- assert.equal((await call('{}',false)).status,401);assert.equal((await call('x'.repeat(120001))).status,413);assert.equal((await call('{')).status,400);
+ assert.equal((await call('{}',false)).status,401);
+ assert.equal((await call('x'.repeat(sheetRequestByteLimit+1))).status,413);
+ assert.equal((await call('x'.repeat(sheetRequestByteLimit))).status,400);
+ assert.equal((await call('{')).status,400);
  const result=await call(JSON.stringify({action:'load',studentId:null}));assert.equal(result.status,503);assert.equal(result.headers['Cache-Control'],'no-store');assert.deepEqual(result.data,{error:'sheets_unavailable'});
 });

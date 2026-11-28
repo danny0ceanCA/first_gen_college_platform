@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createLinksRepository} from './account-links.mjs';
 import {progressReport} from './progress-report.mjs';
-import {createDatabase,migrateDatabase} from './database.mjs';
+import {retrievalFixture} from './history-retrieval-fixture.mjs';
 import {fixture} from './family-fixture.mjs';
 import {createFamilyRepository,validateFamily} from './family.mjs';
 import {createPlanRepository,validatePlan} from './plans.mjs';
@@ -87,24 +87,27 @@ test('linked academic edits record canonical provenance without sharing private 
  }finally{await f.pool.end();}
 });
 
-test('PostgreSQL concurrent plan saves accept one version and history failure rolls back the current plan',{skip:!process.env.DATABASE_TEST_URL},async()=>{
- const pool=createDatabase({DATABASE_URL:process.env.DATABASE_TEST_URL});
- const schema=`origen_progress_${crypto.randomUUID().replaceAll('-','')}`;
- let created=false;
- const scoped={connect:async()=>{const c=await pool.connect();try{await c.query(`SET search_path TO ${schema}`);return c;}catch(error){c.release();throw error;}},query:async(...args)=>{const c=await scoped.connect();try{return await c.query(...args);}finally{c.release();}}};
- try{
-  await pool.query(`CREATE SCHEMA ${schema}`);created=true;await migrateDatabase(scoped);
-  await createFamilyRepository(scoped,env)('owner',validateFamily({action:'save-student',student}));
-  const plans=createPlanRepository(scoped,env);
-  const saved=(await plans('owner',validatePlan({action:'create',plan}))).plans[0];
-  const edit=validatePlan({action:'update',id:saved.id,version:1,plan:{...plan,steps:[step('a','complete')]}});
-  const results=await Promise.allSettled([plans('owner',edit),plans('owner',edit)]);
-  assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
-  assert.equal(results.find(x=>x.status==='rejected').reason.status,409);
-  assert.equal(Number((await scoped.query('SELECT count(*) AS count FROM origen_plan_revisions')).rows[0].count),2);
-  const failing={connect:async()=>{const c=await scoped.connect();return {release:()=>c.release(),query:(sql,...args)=>{if(sql.startsWith('INSERT INTO origen_plan_revisions'))throw new Error('synthetic history failure');return c.query(sql,...args);}};}};
-  await assert.rejects(createPlanRepository(failing,env)('owner',validatePlan({...edit,version:2})),/synthetic history failure/);
-  const latest=(await plans('owner',{action:'load'})).plans[0];assert.equal(latest.version,2);
-  assert.equal(Number((await scoped.query('SELECT count(*) AS count FROM origen_plan_revisions')).rows[0].count),2);
- }finally{if(created)await pool.query(`DROP SCHEMA ${schema} CASCADE`);await pool.end();}
+test('PostgreSQL concurrent plan saves accept one version and history failure rolls back the current plan',{skip:!process.env.DATABASE_TEST_URL},async t=>{
+ const f=await retrievalFixture();t.after(()=>f.close());
+ await f.family('reader',{action:'save-student',student});
+ const run=(input,database=f.db)=>f.as('reader',()=>createPlanRepository(database,env)('reader',validatePlan(input)));
+ const saved=(await run({action:'create',plan})).plans[0];
+ const revisions=async()=>Number((await f.owner.query('SELECT count(*) FROM origen_plan_revisions WHERE plan_id=$1',[saved.id])).rows[0].count);
+ const edit={action:'update',id:saved.id,version:1,plan:{...plan,steps:[step('a','complete')]}};
+ const results=await Promise.allSettled([run(edit),run(edit)]);
+ assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
+ const conflict=results.find(x=>x.status==='rejected').reason;
+ assert.equal(conflict.status,409);assert.equal(conflict.message,'plan_changed');
+ assert.equal(await revisions(),2);
+ const failing={connect:async()=>{
+  const client=await f.db.connect();
+  return {...client,query(sql,...args){
+   if(sql.startsWith('INSERT INTO origen_plan_revisions'))throw new Error('synthetic history failure');
+   return client.query(sql,...args);
+  }};
+ }};
+ await assert.rejects(run({...edit,version:2,plan:{...plan,steps:[step('a','in-progress')]}},failing),/synthetic history failure/);
+ const latest=(await run({action:'load',studentId:student.id})).plans[0];
+ assert.equal(latest.version,2);assert.equal(latest.steps[0].status,'complete');
+ assert.equal(await revisions(),2);
 });

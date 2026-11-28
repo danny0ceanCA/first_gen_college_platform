@@ -33,6 +33,8 @@ import { demoGateway } from './ai';
 import HomeOverview from './HomeOverview';
 import {useBinderFollow} from './useBinderFollow';
 import type {ActionSeed} from './ActionPlan';
+import {browserPrivacy} from './browserPrivacy.mjs';
+import {forgetIncludesStudent} from './planDraftPrivacy';
 import OpportunitySearch from './OpportunitySearch';
 
 const AISupport=lazy(()=>import('./AISupport'));
@@ -86,6 +88,8 @@ function FamilyApp() {
   const t = (en: string, es: string) => lang === 'es' ? es : en;
   const [profileNote,setProfileNote]=useState('');
   const [actionSeed,setActionSeed]=useState<ActionSeed|null>(null);
+  useEffect(()=>browserPrivacy.subscribe(event=>setActionSeed(seed=>
+    event.type==='end'||seed&&event.target&&forgetIncludesStudent(event.target,seed.studentId)?null:seed)),[]);
   const [page, setPage] = useNavigationState<Page>('student.page','home',navigationEnum('home','roadmap','explore','costs','applications','support','community','profile','ai-support','planning','loans'));
   const [visitedTools,setVisitedTools]=useState<Set<Page>>(()=>new Set([page]));
   useEffect(()=>{setVisitedTools(previous=>previous.has(page)?previous:new Set([...previous,page]));},[page]);

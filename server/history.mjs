@@ -1,4 +1,5 @@
 import {redactCoordinatorCodes} from '../src/coordinatorCodes.mjs';
+import {readUtf8Body} from './request-body.mjs';
 import {databaseOperation} from './observability/dependencies.mjs';
 import {safeErrorCode} from './api-logging.mjs';
 import {guardAccountTransaction} from './account-guard.mjs';
@@ -99,7 +100,10 @@ export function createHistoryHandler(database){
   const send=(status,data)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
   if(!req.origenAuthorized||!req.origenIdentity?.sub)return send(401,{error:'authentication_required'});
   if(!allowedRequest(req))return send(403,{error:'origin_not_allowed'});
-  try{let raw='';for await(const chunk of req){raw+=chunk;if(Buffer.byteLength(raw)>2000000)return send(413,{error:'too_large'});}let input;try{input=JSON.parse(raw);}catch{throw fail(400,'invalid_request');}
+  try{
+   const raw=await readUtf8Body(req,2000000);
+   if(raw===null)return send(413,{error:'too_large'});
+   let input;try{input=JSON.parse(raw);}catch{throw fail(400,'invalid_request');}
    if(!['load','delete','clear','import','save'].includes(input?.action)||input.attribution!==undefined||input.studentId!==undefined&&input.studentId!==null&&!identifier(input.studentId)||input.action==='clear'&&(input.studentId===undefined||input.mode!==undefined&&!['profile','finance','admissions','planning','loans'].includes(input.mode))||input.action==='delete'&&!identifier(input.id)||input.action==='import'&&(!Array.isArray(input.items)||input.items.length>100))throw fail(400,'invalid_request');
    if(input.action==='save')input.item=validateMemory(input.item);
    const target=input.action==='save'?input.item.studentId:input.studentId;

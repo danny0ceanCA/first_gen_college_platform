@@ -24,6 +24,10 @@ test('closure detaches family links while preserving the other account and remov
  const {pool,run}=await fixture();const links=createLinksRepository(pool),life=createLifecycleRepository(pool);
  try{
   await run('owner',{action:'save-student',student});const invite=await links('owner',{action:'create',studentId:'s',role:'student'});const joined=await links('member',{action:'accept',token:invite.token});
+  await run('owner',{action:'save-student',student:{...student,entryTerm:'Spring 2028',goals:'Apply for engineering'}});
+  const profile=(await life('member',{action:'export'})).students[0];
+  assert.equal(profile.id,joined.studentId);assert.equal(profile.goals,'Apply for engineering');
+  assert.equal(profile.entry_term,'Spring 2028');assert.equal(profile.notes,'');assert.equal(profile.needs,'');
   await life('owner',{action:'delete',confirmation:'DELETE'});assert.equal((await run('member',{action:'load'})).students[0].name,'Student');
   assert.equal((await pool.query('SELECT * FROM origen_student_links')).rows.length,0);
   await pool.query("INSERT INTO origen_family_invites(owner_account_id,student_id,target_role,token_hash,expires_at) SELECT account_id,id,'parent',$1,$2::timestamptz FROM origen_students",['a'.repeat(64),new Date('2020-01-01')]);

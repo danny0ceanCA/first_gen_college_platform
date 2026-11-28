@@ -5,6 +5,7 @@ export type CollegeRow={name:string;program:string;location:string;format:string
 export type AidOffer={name:string;period:string;cost:number|null;grants:number|null;scholarships:number|null;loans:number|null;workStudy:number|null;url:string};
 export type WorkspaceSheet={kind:SheetKind;language:'en'|'es';title:string;person:string;goal:string;entries:SheetEntry[];sources:SheetSource[];colleges:CollegeRow[];offers:AidOffer[]};
 export const sheetKinds:SheetKind[];
+export const maxSheetLength:number;
 export const sheetTitles:Record<SheetKind,[string,string]>;
 export function blankSheet(kind:SheetKind,language?:'en'|'es'):WorkspaceSheet;
 export function validateSheet(input:unknown):WorkspaceSheet;

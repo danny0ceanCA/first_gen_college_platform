@@ -1,4 +1,5 @@
-export const sharedColumns=['name','stage','interest','gpa','color','institutions','entry_term','school','activities','goals'];
+import {sharedColumns} from './family-profiles.mjs';
+export {sharedColumns} from './family-profiles.mjs';
 
 // Caller owns the account transaction. Preserve the remaining participant's
 // academic snapshot and private records before detaching the relationship.

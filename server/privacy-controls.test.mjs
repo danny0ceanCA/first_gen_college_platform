@@ -51,7 +51,16 @@ test('PostgreSQL privacy controls, delayed writes, retention and stale-backup de
   await admin.query("INSERT INTO origen_plan_revisions(account_id,plan_id,version,snapshot) VALUES($1,$2,1,'{\"private\":\"plan copy\"}')",[owner,plan]);
   await admin.query('INSERT INTO origen_workspace_sheets(account_id,id,student_id,content) VALUES($1,$2,$3,$4)',[owner,sheet,'student',JSON.stringify(blankSheet('meeting'))]);
   // Restore a genuine older PostgreSQL dataset in a different isolated schema.
-  const snapshot={};for(const table of ['origen_accounts','origen_students','origen_conversation_summaries','origen_topic_notes','origen_plans','origen_plan_revisions','origen_workspace_sheets'])snapshot[table]=(await admin.query(`SELECT * FROM ${table}`)).rows;
+  const snapshot=[];
+  for(const table of ['origen_accounts','origen_students','origen_conversation_summaries','origen_topic_notes','origen_plans','origen_plan_revisions','origen_workspace_sheets']){
+   // pg_dump copies base values. PostgreSQL recomputes generated columns on restore.
+   const {rows:fields}=await admin.query(`SELECT quote_ident(column_name) AS name FROM information_schema.columns
+    WHERE table_schema=current_schema() AND table_name=$1 AND is_generated='NEVER' ORDER BY ordinal_position`,[table]);
+   const columns=fields.map(field=>field.name).join(',');
+   // PostgreSQL text representations preserve timestamp precision, arrays and JSON.
+   const {rows}=await admin.query({text:`SELECT ${fields.map(field=>field.name+'::text').join(',')} FROM ${table}`,rowMode:'array'});
+   snapshot.push({table,columns,rows});
+  }
   await t.test('preview is scoped, includes derived notes, and stale confirmation erases nothing',async()=>{
    await as('alice',async()=>{
     await assert.rejects(privacy('bob',{action:'status'}),{status:403});
@@ -102,7 +111,10 @@ test('PostgreSQL privacy controls, delayed writes, retention and stale-backup de
   await t.test('stale PostgreSQL recovery replays all deletions twice, preserves another user and blocks absent-record retries',async()=>{
    const manifest=await exportDeletionManifest(admin);assert.doesNotMatch(JSON.stringify(manifest),/PRIVATE|synthetic summary/);
    assert.throws(()=>validateDeletionManifest({...manifest,closures:[]}),/invalid_deletion_manifest/);
-   for(const [table,rows] of Object.entries(snapshot))for(const row of rows){const columns=Object.keys(row),values=columns.map(k=>typeof row[k]==='object'&&row[k]!==null&&!(row[k] instanceof Date)?JSON.stringify(row[k]):row[k]);await recovery.query(`INSERT INTO ${table}(${columns.join(',')}) VALUES(${columns.map((_,i)=>'$'+(i+1)).join(',')})`,values);}
+   for(const {table,columns,rows} of snapshot)for(const values of rows){
+    const parameters=values.map((_,i)=>'$'+(i+1)).join(',');
+    await recovery.query(`INSERT INTO ${table}(${columns}) VALUES(${parameters})`,values);
+   }
    assert.equal((await recovery.query('SELECT * FROM origen_conversation_summaries')).rows.length,3);
    await replayDeletionManifest(recovery,manifest);await replayDeletionManifest(recovery,manifest);
    const remaining=(await recovery.query('SELECT a.auth0_subject FROM origen_conversation_summaries s JOIN origen_accounts a ON a.id=s.account_id')).rows;assert.deepEqual(remaining,[{auth0_subject:'bob'}]);

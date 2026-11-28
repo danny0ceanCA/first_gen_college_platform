@@ -363,15 +363,16 @@ function TopicNotebookContent({commentAction,sharingOpenRequest=0,followRequest,
   const lease=browserPrivacy.capture({studentId:target});
   const snapshotScope=scope,version=mutationVersion.current;
   try{
-   lease.assert();
-   const [{binderPdf},overview,guidance]=await Promise.all([
+   const check=()=>{lease.assert();if(controller.signal.aborted||latestScope.current!==snapshotScope||version!==mutationVersion.current||history.isErasing(target))throw new Error('export_changed');};
+   check();
+   const [{binderPdf},snapshot,overview,guidance]=await Promise.all([
     import('./binderPdf.mjs'),
-    !topic&&discussions.length?history.overview(target,undefined,language,'basic'):Promise.resolve(null),
+    request({action:'load',studentId:target},controller.signal),
+    !topic?history.overview(target,undefined,language,'basic',{refresh:true}):Promise.resolve(null),
     includeGuidance&&role==='student'&&target?feedbackRequest({action:'student-list',studentId:target}):Promise.resolve(null)
    ]);
-   const check=()=>{lease.assert();if(controller.signal.aborted||latestScope.current!==snapshotScope||version!==mutationVersion.current)throw new Error('export_changed');};
    check();
-   const document=binderPdf(binderExportData({studentId:target,name:scopeLabel,language,notes,includeGuidance,coordinatorGuidance:guidance?.feedback||[],summary:overview?.summary||'',topic,originalIds:Object.keys(originals).filter(id=>originals[id])}));
+   const document=binderPdf(binderExportData({studentId:target,name:scopeLabel,language,notes:snapshot.notes,includeGuidance,coordinatorGuidance:guidance?.feedback||[],summary:overview?.summary||'',topic,originalIds:Object.keys(originals).filter(id=>originals[id])}));
    check();
    const url=URL.createObjectURL(document.output('blob'));
    const link=window.document.createElement('a');link.href=url;link.download=`origen-${topic||'binder'}.pdf`;

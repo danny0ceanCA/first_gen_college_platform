@@ -1,6 +1,6 @@
 export type AccountLink={id:string;studentId:string;studentName:string;personName:string;role:'parent'|'student';isOwner:boolean};
 export type PendingInvite={id:string;studentId:string;studentName:string;role:'parent'|'student';expiresAt:string};
-export type LinkResult={links:AccountLink[];invites:PendingInvite[];token?:string;studentId?:string;expiresAt?:string;invitation?:{studentName:string;inviterName:string;role:'parent'|'student';expiresAt:string}};
+export type LinkResult={links:AccountLink[];invites:PendingInvite[];token?:string;inviteId?:string;studentId?:string;expiresAt?:string;invitation?:{studentName:string;inviterName:string;role:'parent'|'student';expiresAt:string}};
 export async function linksRequest(getToken:()=>Promise<string|undefined>,base:string,operation:Record<string,unknown>,signal?:AbortSignal):Promise<LinkResult>{
  const token=await getToken();
  if(!token)throw new Error('authentication_required');
