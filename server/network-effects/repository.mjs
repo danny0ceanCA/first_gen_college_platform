@@ -94,14 +94,22 @@ export function createNetworkEffectsRepository(pool,{clock=()=>Date.now()}={}) {
   async function claim({leaseMs=60000,maxAttempts=3,jobId=null}={}) {
     if(!Number.isSafeInteger(leaseMs)||leaseMs<100||leaseMs>600000||!Number.isSafeInteger(maxAttempts)||maxAttempts<1||maxAttempts>10||jobId!==null&&!uuid.test(jobId))fail('invalid_claim');
     return tx(async c=>{
+      // Two claim transactions must see each other's lease before picking from
+      // the same student's history. Release this lock before any provider work.
+      await c.query("SELECT pg_advisory_xact_lock(hashtextextended('origen-network-effects-claim',0))");
       // SKIP LOCKED also bounds recovery work when another worker is committing.
       await c.query(`UPDATE ${schema}.jobs SET status=CASE WHEN attempts >= $1 THEN 'failed' ELSE 'queued' END,
         error='lease_expired',lease_token=NULL,lease_until=NULL WHERE id IN
         (SELECT id FROM ${schema}.jobs WHERE status='running' AND lease_until <= $2 FOR UPDATE SKIP LOCKED)`,[maxAttempts,now()]);
       await c.query(`UPDATE ${schema}.jobs SET status='failed',error=COALESCE(error,'attempt_limit') WHERE id IN
         (SELECT id FROM ${schema}.jobs WHERE status='queued' AND attempts >= $1 FOR UPDATE SKIP LOCKED)`,[maxAttempts]);
-      const row=(await c.query(`SELECT * FROM ${schema}.jobs WHERE status='queued' AND available_at <= $1 AND ($2::uuid IS NULL OR id=$2)
-        ORDER BY sequence FOR UPDATE SKIP LOCKED LIMIT 1`,[now(),jobId])).rows[0];
+      const row=(await c.query(`SELECT j.* FROM ${schema}.jobs j JOIN ${schema}.sources s ON s.id=j.source_id
+        WHERE j.status='queued' AND j.available_at <= $1 AND ($2::uuid IS NULL OR j.id=$2)
+          AND NOT EXISTS (SELECT 1 FROM ${schema}.sources b JOIN ${schema}.jobs prior ON prior.source_id=b.id
+            WHERE b.account_id=s.account_id AND b.student_id IS NOT DISTINCT FROM s.student_id
+              AND (prior.status='running' OR (prior.status='queued' AND
+                (b.body->>'recordedAt',prior.sequence) < (s.body->>'recordedAt',j.sequence))))
+        ORDER BY j.sequence FOR UPDATE OF j SKIP LOCKED LIMIT 1`,[now(),jobId])).rows[0];
       if(!row)return null;
       const token=randomUUID();
       const updated=(await c.query(`UPDATE ${schema}.jobs SET status='running',attempts=attempts+1,lease_token=$2,lease_until=$3 WHERE id=$1 RETURNING *`,[row.id,token,new Date(clock()+leaseMs).toISOString()])).rows[0];

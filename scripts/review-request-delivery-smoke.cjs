@@ -71,6 +71,36 @@ const folder=process.env.ORIGEN_SMOKE_OUTPUT||'/tmp/origen-review-step5-browser'
     await page.getByRole('button',{name:'Check saved response',exact:true}).click();
     await page.getByRole('status').filter({hasText:'Showing the latest saved record'}).waitFor();assert.equal(await detail.getByRole('textbox',{name:'Guidance',exact:true}).inputValue(),guidance);
    }
+   if(width===1280){
+    const field=detail.getByRole('textbox',{name:t('Guidance','Orientación'),exact:true});
+    const receipt=(await student({action:'get',id:draft.id})).request;
+    const mine=guidance+t(' I can help you gather the documents.',' Puedo ayudarte a reunir los documentos.');
+    const theirs=guidance+t(' Check the application dates.',' Comprueba las fechas de solicitud.');
+    await field.fill(mine);
+    await f.call('staff','/api/coordinator-review-requests',{action:'respond',organizationId:f.org,id:draft.id,publicationId:receipt.publication.id,version:receipt.coordinatorReview.response.version,operationId:randomUUID(),guidance:theirs,suggestedAction:action,resourceUrl:'https://example.edu/waiver',followUpOn:'2027-02-01'});
+    if(language==='en'){
+     await detail.getByRole('button',{name:'Save revised response',exact:true}).click();
+    }else{
+     await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    }
+    await page.getByRole('button',{name:t('Check saved response','Comprobar respuesta guardada'),exact:true}).click();
+    assert.equal(await field.inputValue(),mine,'A second session must not erase the unsent response.');
+    await detail.getByText(theirs,{exact:true}).waitFor();
+    const latest=()=>student({action:'get',id:draft.id}).then(r=>r.request.coordinatorReview.response);
+    assert.equal((await latest()).guidance,theirs);
+    assert.ok(await detail.getByRole('button',{name:t('Save revised response','Guardar respuesta revisada'),exact:true}).isDisabled());
+    if(language==='en'){
+     await detail.getByRole('button',{name:'Keep editing my draft',exact:true}).click();
+     assert.equal((await latest()).guidance,theirs,'Choosing to edit must not publish.');
+     await detail.getByRole('button',{name:'Save revised response',exact:true}).click();
+     await page.getByRole('status').filter({hasText:'Response saved in the student'}).waitFor();
+     guidance=mine;
+    }else{
+     await detail.getByRole('button',{name:'Usar la respuesta guardada',exact:true}).click();
+     guidance=theirs;
+    }
+    assert.equal(await field.inputValue(),guidance);assert.equal((await latest()).guidance,guidance);
+   }
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.screenshot({path:`${folder}/${width}-${language}-coordinator.png`,fullPage:true});
    await f.sweep();await page.evaluate(()=>window.switchReviewActor('other'));await page.locator('.coordinator-updates-heading').click();await page.locator('.coordinator-updates li').filter({hasText:/responded to your review request|respondió a tu solicitud/}).getByRole('button',{name:t('Open update','Abrir novedad'),exact:true}).click();
    const sheet=page.locator('.review-request-sheet');await sheet.waitFor();assert.ok((await sheet.innerText()).includes(guidance));assert.ok((await sheet.innerText()).includes(action));assert.match(await sheet.innerText(),/stays private|es privado/);assert.equal(await sheet.getByRole('link').getAttribute('href'),'https://example.edu/waiver');

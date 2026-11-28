@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { closeTestPool } from '../fixtures/postgres-test-pool.mjs';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
@@ -240,4 +242,48 @@ pgTest('PostgreSQL worker runs structured extraction, budgets and diagnostics th
   assert.equal(detail.episode.outcomeState,'pending');assert.equal(detail.sourceHistory.length,2);
   assert.equal((await restarted.review({episodeId:detail.episode.id,expectedRevision:detail.episode.revision,decision:'reviewed'},'test-reviewer')).episode.reviewState,'reviewed');
   await pool.query('RESET ROLE');
+});
+
+test('two database sessions claiming together cannot lease the same student history',{skip:!process.env.DATABASE_TEST_URL},async()=>{
+  const admin=new pg.Pool({connectionString:process.env.DATABASE_TEST_URL,max:1});
+  const name='network_claim_'+randomUUID().replaceAll('-','');
+  let pool,left,right;
+  const claimed=Promise.withResolvers(),allowCommit=Promise.withResolvers();
+  try {
+    await admin.query(`CREATE DATABASE ${name}`);
+    const url=new URL(process.env.DATABASE_TEST_URL);url.pathname='/'+name;
+    pool=new pg.Pool({connectionString:url.href});await migrateNetworkEffects(pool);
+    const store=createNetworkEffectsRepository(pool);
+    for(const [id,studentId] of [['one',null],['two',null],['sibling','another-student']])
+      await store.ingest(source(id,'I am waiting.',{studentId}));
+    left=await pool.connect();right=await pool.connect();
+    const worker=(connection,pauseCommit=false)=>{
+      const query=async(sql,args)=>{
+        if(pauseCommit&&sql==='COMMIT'){claimed.resolve();await allowCommit.promise;}
+        return connection.query(sql,args);
+      };
+      return createNetworkEffectsRepository({query,connect:async()=>({query,release(){}})});
+    };
+    const first=worker(left,true).claim();
+    await Promise.race([claimed.promise,first]);
+    let finished=false;
+    const second=worker(right).claim().finally(()=>{finished=true;});
+    try {
+      // The first lease is written but uncommitted. Let the other connection
+      // actually attempt its claim before making this transaction visible.
+      const deadline=Date.now()+5000;
+      while(!finished){
+        if((await pool.query('SELECT cardinality(pg_blocking_pids($1)) AS n',[right.processID])).rows[0].n>0)break;
+        if(Date.now()>deadline)assert.fail('Second database session did not reach claim');
+        await new Promise(resolve=>setTimeout(resolve,10));
+      }
+    }finally{allowCommit.resolve();}
+    const [a,b]=await Promise.all([first,second]);
+    assert.equal(a.sourceId,'one');
+    assert.equal(b.sourceId,'sibling');
+    assert.equal((await store.listJobs({status:'queued'})).items[0].sourceId,'two');
+  }finally{
+    allowCommit.resolve();left?.release();right?.release();await closeTestPool(pool);
+    try{await admin.query(`DROP DATABASE IF EXISTS ${name}`);}finally{await admin.end();}
+  }
 });

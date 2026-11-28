@@ -15,10 +15,16 @@ type Row={outcomeReviewEnabled?:boolean;outcomeObservationCount?:number;relatedR
 type Form={guidance:string;suggestedAction:string;resourceUrl:string;followUpOn:string};
 const empty=():Form=>({guidance:'',suggestedAction:'',resourceUrl:'',followUpOn:''});
 const formFor=(r?:ResponseRecord|null):Form=>r?.status==='available'?{guidance:r.guidance,suggestedAction:r.suggestedAction,resourceUrl:r.resourceUrl,followUpOn:r.followUpOn||''}:empty();
+function matchesSaved(form:Form,saved:Form){
+ let url=form.resourceUrl;
+ if(url){try{url=new URL(url).href;}catch{return false;}}
+ return form.guidance.trim()===saved.guidance&&form.suggestedAction.trim()===saved.suggestedAction&&url===saved.resourceUrl&&form.followUpOn===saved.followUpOn;
+}
 export default function CoordinatorReviewRequests({organizationId,t,es,refreshVersion=0,openRequest,onDirtyChange,request:provided}:{organizationId:string;t:T;es:boolean;refreshVersion?:number;openRequest?:{id:string;sequence:number};onDirtyChange?:(value:boolean)=>void;request?:(input:Record<string,unknown>)=>Promise<any>}){
  const {getAccessTokenSilently}=useAuth0();
  const [list,setList]=useState<{enabled:boolean;requests:Row[];nextCursor:string|null}>(),[active,setActive]=useState<Row>(),[form,setForm]=useState<Form>(empty),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[expanded,setExpanded]=useState(false);
  const [evidenceState,setEvidenceState]=useState({dirty:false,locked:false});
+ const [compareDraft,setCompareDraft]=useState(false);
  const evidenceChanged=useCallback((_id:string,state:{dirty:boolean;locked:boolean})=>setEvidenceState(old=>old.dirty===state.dirty&&old.locked===state.locked?old:state),[]);
  const epoch=useRef(0),loadVersion=useRef(0),locked=useRef(false),activeId=useRef(''),formDirty=useRef(false),heading=useRef<HTMLHeadingElement>(null),operation=useRef<Record<string,unknown>|undefined>(undefined);
  const dirty=!!active&&JSON.stringify(form)!==JSON.stringify(formFor(active.response));formDirty.current=dirty;
@@ -34,8 +40,8 @@ export default function CoordinatorReviewRequests({organizationId,t,es,refreshVe
   }finally{lease.release();}
  }
  const requestRef=useRef(request);requestRef.current=request;
- function clear(){epoch.current++;loadVersion.current++;locked.current=false;activeId.current='';operation.current=undefined;setActive(undefined);setForm(empty());setList(undefined);setBusy(false);setUncertain(false);setNotice('');}
- async function load(id=activeId.current,before?:string,replaceDraft=false){
+ function clear(){epoch.current++;loadVersion.current++;locked.current=false;activeId.current='';operation.current=undefined;setActive(undefined);setForm(empty());setList(undefined);setBusy(false);setUncertain(false);setCompareDraft(false);setNotice('');}
+ async function load(id=activeId.current,before?:string,checkSaved=false){
   if(!browserPrivacy.valid()||document.hidden||!navigator.onLine)return;
   const v=epoch.current,n=++loadVersion.current;
   // Private content has a bounded verification window even if a fetch hangs.
@@ -44,11 +50,27 @@ export default function CoordinatorReviewRequests({organizationId,t,es,refreshVe
    const result=await requestRef.current({action:id?'read':'list',organizationId,...(id?{id}:before?{before}:{})});
    if(v!==epoch.current||n!==loadVersion.current)return;
    if(id){
-    if(!replaceDraft&&formDirty.current&&(activeRef.current?.response?.version||0)!==(result.response?.version||0)){setUncertain(true);setError('review_changed');}
-    setActive(result);if(replaceDraft||!formDirty.current){setForm(formFor(result.response));operation.current=undefined;}if(Date.parse(result.expiresAt)<=Date.now()){clear();setError('review_unavailable');return;}
+    const prior=activeRef.current;
+    if(result.id!==id||(prior?.id===id&&prior.publicationId!==result.publicationId)||Date.parse(result.expiresAt)<=Date.now()){clear();setError('review_unavailable');return;}
+    const saved=formFor(result.response);
+    setActive(result);
+    if(result.response?.status==='withdrawn'){
+     setForm(empty());setUncertain(false);setCompareDraft(false);setError('');operation.current=undefined;
+    }else if(checkSaved){
+     const reconcileDraft=formDirty.current||operation.current?.action==='respond'||error==='review_changed';
+     operation.current=undefined;setError('');
+     if(reconcileDraft&&!matchesSaved(form,saved)){
+      setUncertain(true);setCompareDraft(true);setNotice('');return;
+     }
+     setForm(saved);setUncertain(false);setCompareDraft(false);
+    }else if(prior?.id!==id){
+     setForm(saved);
+    }else if(formDirty.current&&(prior.response?.version||0)!==(result.response?.version||0)){
+     setUncertain(true);if(!compareDraft)setError('review_changed');
+    }else if(!formDirty.current&&!uncertain){setForm(saved);}
    }
    else setList(old=>before?{...result,requests:[...(old?.requests||[]).filter(r=>!result.requests.some((x:Row)=>x.id===r.id)),...result.requests]}:result);
-   if(replaceDraft){setUncertain(false);setError('');}else if(!operation.current&&!formDirty.current&&!uncertain)setError('');
+   if(!checkSaved&&!operation.current&&!formDirty.current&&!uncertain)setError('');
    return true;
   }catch(e){if(v===epoch.current&&n===loadVersion.current){clear();setError((e as Error).message);}}
   finally{clearTimeout(deadline);}
@@ -70,7 +92,7 @@ export default function CoordinatorReviewRequests({organizationId,t,es,refreshVe
   arm();return()=>clearTimeout(timer);
  },[active?.id,active?.expiresAt]);
  useEffect(()=>{if(active){heading.current?.focus({preventScroll:true});heading.current?.scrollIntoView({block:'nearest'});}},[active?.id]);
- function open(id:string){if(locked.current||!confirmWorkspaceNavigation())return;epoch.current++;operation.current=undefined;setUncertain(false);setActive(undefined);setForm(empty());activeId.current=id;setExpanded(true);void load(id);}
+ function open(id:string){if(locked.current||!confirmWorkspaceNavigation())return;epoch.current++;operation.current=undefined;setUncertain(false);setCompareDraft(false);setActive(undefined);setForm(empty());activeId.current=id;setExpanded(true);void load(id);}
  function back(){if(locked.current||!confirmWorkspaceNavigation())return;clear();void load('');}
  async function write(action:'review'|'respond'|'withdraw-response'){
   if(locked.current||!active||uncertain)return;
@@ -81,7 +103,12 @@ export default function CoordinatorReviewRequests({organizationId,t,es,refreshVe
    operation.current=undefined;setUncertain(false);
    if(action==='review')setActive(result);else{setActive(old=>old?{...old,response:result.response}:old);setForm(formFor(result.response));}
    setNotice(action==='review'?t('Marked reviewed. No student outcome was recorded.','Marcada como revisada. No se registró un resultado del estudiante.'):action==='respond'?t('Response saved in the student’s binder. This does not mean they have read it or acted on it.','Respuesta guardada en la carpeta del estudiante. Esto no significa que la haya leído o que haya actuado.'):t('Your response was withdrawn.','Retiraste tu respuesta.'));
-  }catch(e){if(v===epoch.current){const status=(e as {status?:number}).status;if(!status||status>=500){setUncertain(true);setError('outcome_unknown');}else{clear();setError((e as Error).message);}}}
+  }catch(e){if(v===epoch.current){
+   const status=(e as {status?:number}).status;
+   if(status===409&&action==='respond'&&(e as Error).message==='review_changed'){
+    setUncertain(true);setError('review_changed');await load(active.id);
+   }else if(!status||status>=500){setUncertain(true);setError('outcome_unknown');}else{clear();setError((e as Error).message);}
+  }}
   finally{if(v===epoch.current){locked.current=false;setBusy(false);}}
  }
  async function check(){
@@ -107,6 +134,13 @@ export default function CoordinatorReviewRequests({organizationId,t,es,refreshVe
    {!active.reviewedAt&&<button className="button outline" disabled={busy||uncertain||evidenceState.dirty||evidenceState.locked} onClick={()=>void write('review')}>{t('Mark reviewed','Marcar como revisada')}</button>}
    {active.response?.status==='withdrawn'?<p>{t('This response was withdrawn. It cannot be republished by retrying.','Esta respuesta fue retirada. No puede volver a publicarse al reintentar.')}</p>:<form onSubmit={e=>{e.preventDefault();void write('respond');}}>
     <h4>{t('My response to this request','Mi respuesta a esta solicitud')}</h4>
+    {compareDraft&&<div className="coordinator-review-note">
+     <h4>{t('Saved response','Respuesta guardada')}</h4>
+     {active.response?.status==='available'?<><p>{active.response.guidance}</p>{active.response.suggestedAction&&<p>{active.response.suggestedAction}</p>}{active.response.resourceUrl&&<p>{active.response.resourceUrl}</p>}{active.response.followUpOn&&<p>{active.response.followUpOn}</p>}</>:<p>{t('No response has been saved yet.','Todavía no se ha guardado una respuesta.')}</p>}
+     <p>{t('Your unsent draft is below. You can edit it before saving or use the saved response.','Tu borrador sin enviar aparece abajo. Puedes editarlo antes de guardar o usar la respuesta guardada.')}</p>
+     <button type="button" className="button outline" disabled={busy} onClick={()=>{setCompareDraft(false);setUncertain(false);}}>{t('Keep editing my draft','Seguir editando mi borrador')}</button>
+     <button type="button" className="text-button" disabled={busy} onClick={()=>{setForm(formFor(active.response));setCompareDraft(false);setUncertain(false);}}>{t('Use saved response','Usar la respuesta guardada')}</button>
+    </div>}
     <fieldset disabled={busy||uncertain||evidenceState.dirty||evidenceState.locked}>
      <label>{t('Guidance','Orientación')}<textarea required maxLength={2000} value={form.guidance} onChange={e=>setForm({...form,guidance:e.target.value})}/></label>
      <label>{t('Suggested next action (optional)','Próxima acción sugerida (opcional)')}<textarea maxLength={1000} value={form.suggestedAction} onChange={e=>setForm({...form,suggestedAction:e.target.value})}/></label>

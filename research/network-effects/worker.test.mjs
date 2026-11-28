@@ -118,3 +118,18 @@ test('phase 2 — invalid local import rolls back every earlier record in the ba
   assert.equal(store.state().metrics.sources, 0);
   assert.equal(store.state().jobs.length, 0);
 });
+
+test('a prepared snapshot follows explicit evidence links even when calls share a timestamp and arrive reversed', t => {
+  const store = setup(t);
+  const sources = demoSources();
+  const initial = sources.find(input => input.id === 'demo-enrollment-question');
+  const later = sources.find(input => input.id === 'demo-enrollment-understood');
+  const records = [
+    { source: { ...later, recordedAt: initial.recordedAt }, extraction: demoExtraction(later) },
+    { source: initial, extraction: demoExtraction(initial) },
+  ];
+  const first = store.importRecords(records);
+  assert.equal(first.items, 4);
+  assert.deepEqual(store.importRecords(records), first);
+  assert.ok(store.contextFor(initial).existingItems.some(item => item.sourceId === later.id && item.linksTo === initial.id + '@1#item-1'));
+});

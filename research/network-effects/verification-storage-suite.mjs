@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { demoSources, demoExtraction } from './fixtures.mjs';
 import { verificationContextHash, verificationVersion, supportedVerificationVersions } from './verification-contracts.mjs';
 import { applyVerificationRepair } from './verification-repair.mjs';
 import { verifyExtractionCandidate } from './verified-extraction.mjs';
@@ -32,6 +33,60 @@ async function save(store, input) {
 
 /** Exactly the same persistence expectations run against SQLite and PostgreSQL. */
 export function verificationStorageSuite(register, setup) {
+  register('shuffled calls wait for earlier evidence and retry backoff only within their own history', async t => {
+    const { store, advance } = await setup(t);
+    const original = demoSources().find(input => input.id === 'demo-enrollment-question');
+    const followUp = demoSources().find(input => input.id === 'demo-enrollment-understood');
+    const later = await store.ingest(followUp);
+    const sibling = await store.ingest(source('independent', { accountId: original.accountId, studentId: 'sibling' }));
+    const earlier = await store.ingest(original);
+    assert.equal(await store.claim({ jobId: later.id }), null);
+    const independent = await store.claim();
+    assert.equal(independent.id, sibling.id);
+    await store.complete(independent, extraction(independent.source));
+    const first = await store.claim({ leaseMs: 100 });
+    assert.equal(first.id, earlier.id);
+    advance(101);
+    const reclaimed = await store.claim({ maxAttempts: 3 });
+    assert.equal(reclaimed.id, earlier.id);
+    await store.failure(reclaimed, { code: 'provider_timeout' }, { maxAttempts: 3, retryDelayMs: 500 });
+    assert.equal(await store.claim(), null);
+    advance(1000);
+    const retry = await store.claim({ maxAttempts: 3 });
+    assert.equal(retry.id, earlier.id);
+    await store.complete(retry, demoExtraction(retry.source));
+    const next = await store.claim({ maxAttempts: 1 });
+    assert.equal(next.id, later.id);
+    assert.equal(next.attempts, 1);
+    await store.complete(next, demoExtraction(next.source));
+    const { existingItems } = await store.contextFor(followUp);
+    assert.ok(existingItems.some(item => item.sourceId === followUp.id && item.linksTo === original.id + '@1#item-1'));
+  });
+  register('a leased student or family history defers its next job while independent scopes proceed', async t => {
+    const { store, advance } = await setup(t);
+    for (const studentId of ['first-student', null]) {
+      const input = source(studentId || 'family', { studentId });
+      const first = await store.ingest(input);
+      const later = await store.ingest({ ...input, id: input.id + '-follow-up' });
+      const sibling = await store.ingest({ ...input, id: input.id + '-sibling', studentId: 'another-student' });
+      const other = await store.ingest({ ...input, id: input.id + '-independent', accountId: 'another-family' });
+      const working = await store.claim({ jobId: first.id });
+      assert.equal(await store.claim({ jobId: later.id }), null);
+      const parallel = await store.claim();
+      assert.equal(parallel.id, sibling.id);
+      const independent = await store.claim({ jobId: other.id });
+      assert.equal(independent.id, other.id);
+      assert.equal(await store.claim(), null);
+      await store.failure(working, { code: 'provider_failed' }, { maxAttempts: 1 });
+      const resumed = await store.claim({ jobId: later.id, leaseMs: 100 });
+      assert.equal(resumed.attempts, 1);
+      const replacement = await store.ingest({ ...input, id: input.id + '-after-expiry' });
+      advance(101);
+      assert.equal((await store.claim({ jobId: replacement.id, maxAttempts: 1 })).id, replacement.id);
+      await store.complete(parallel, extraction(parallel.source));
+      await store.complete(independent, extraction(independent.source));
+    }
+  });
   for (const pipelineVersion of supportedVerificationVersions) register(`verification pipeline ${pipelineVersion} requires an audit even on its first attempt`, async t => {
     const { store } = await setup(t), { job, initial, audit } = await prepare(store, source('pipeline'), pipelineVersion);
     audit.version = pipelineVersion;
@@ -63,6 +118,7 @@ export function verificationStorageSuite(register, setup) {
     const fresh = await prepare(store, source('new-pipeline'), verificationVersion);
     await reject(() => store.recordVerification(fresh.job, { ...fresh.audit, version: legacyVersion }), 'verification_audit_conflict');
     await reject(() => store.complete(fresh.job, fresh.initial), 'verification_required');
+    await store.failure(fresh.job, { code: 'verification_audit_conflict' }, { maxAttempts: 1 });
     const queued = await prepare(store, source('old-queued-pipeline'), legacyVersion);
     await store.recordVerification(queued.job, queued.audit);
     await store.recordVerification(queued.job, terminal(queued.audit));
@@ -226,19 +282,23 @@ export function verificationStorageSuite(register, setup) {
   });
 
   register('a context change during verification rejects the terminal audit and preserves its pending evidence', async t => {
-    const { store } = await setup(t), { job, audit } = await prepare(store);
+    const { store } = await setup(t), prior = source('prior-same-student-evidence');
+    await save(store, prior);
+    const { job, audit } = await prepare(store);
     await store.recordVerification(job, audit);
-    await save(store, source('new-same-student-evidence'));
+    await store.ingest({ ...prior, version: 2, text: 'My previous report was inaccurate.' });
     await reject(() => store.recordVerification(job, terminal(audit)), 'verification_context_changed');
     assert.equal((await store.getVerification(job.id)).attempts[0].audit.decision, 'pending');
     assert.equal((await store.state()).episodes[0].analysisEligible, false);
   });
 
   register('a context change after verification still rejects publishing an obsolete candidate', async t => {
-    const { store } = await setup(t), { job, initial, audit } = await prepare(store);
+    const { store } = await setup(t), prior = source('previous-same-student-evidence');
+    await save(store, prior);
+    const { job, initial, audit } = await prepare(store);
     await store.recordVerification(job, audit);
     await store.recordVerification(job, terminal(audit));
-    await save(store, source('late-same-student-evidence'));
+    await store.ingest({ ...prior, version: 2, text: 'My previous report was inaccurate.' });
     await reject(() => store.complete(job, initial), 'verification_context_changed');
     assert.equal((await store.getVerification(job.id)).job.status, 'running');
     assert.equal((await store.state()).episodes[0].items.length, 1);

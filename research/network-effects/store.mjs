@@ -158,8 +158,15 @@ export function openStore({ path = resolve(localDirectory, 'review.sqlite'), clo
       db.prepare(`UPDATE jobs SET status=CASE WHEN attempts >= ? THEN 'failed' ELSE 'queued' END,
         error='lease_expired', lease_token=NULL, lease_until=NULL
         WHERE status='running' AND lease_until <= ?`).run(maxAttempts, clock());
-      const row = db.prepare(`SELECT * FROM jobs WHERE status='queued' AND available_at <= ?
-        AND (? IS NULL OR id = ?) ORDER BY created_at, rowid LIMIT 1`).get(clock(), jobId, jobId);
+      // Keep FIFO between eligible histories. An earlier report in this history
+      // stays ahead of its follow-ups even while waiting for a retry.
+      const row = db.prepare(`SELECT j.* FROM jobs j JOIN sources s ON s.id=j.source_id
+        WHERE j.status='queued' AND j.available_at <= ? AND (? IS NULL OR j.id=?)
+          AND NOT EXISTS (SELECT 1 FROM sources b JOIN jobs prior ON prior.source_id=b.id
+            WHERE b.account_id=s.account_id AND b.student_id IS s.student_id
+              AND (prior.status='running' OR (prior.status='queued' AND
+                (json_extract(b.body,'$.recordedAt'),prior.rowid) < (json_extract(s.body,'$.recordedAt'),j.rowid))))
+        ORDER BY j.created_at,j.rowid LIMIT 1`).get(clock(), jobId, jobId);
       if (!row) return null;
       const token = randomUUID();
       db.prepare("UPDATE jobs SET status='running', attempts=attempts+1, lease_token=?, lease_until=? WHERE id=?")
@@ -417,18 +424,46 @@ export function openStore({ path = resolve(localDirectory, 'review.sqlite'), clo
   function importRecords(records) {
     if (!Array.isArray(records) || records.length > 1000) fail('invalid_import');
     return transaction(() => {
+      // A prepared snapshot already names its evidence dependencies. Write those
+      // first even if the file lists the follow-up before the original call.
+      const owners = new Map(), previous = new Map(), lastBySource = new Map();
       for (const record of records) {
         if (!record || Object.keys(record).length !== 2 || !record.source || !record.extraction) fail('invalid_import');
+        if (!Array.isArray(record.extraction.items) || record.extraction.items.length > 30) fail('invalid_extraction');
+        previous.set(record, lastBySource.get(record.source.id));
+        lastBySource.set(record.source.id, record);
+        for (const item of record.extraction.items) {
+          if (!item) fail('invalid_item_fields');
+          const id = itemId(record.source, item.key);
+          if (!owners.has(id)) owners.set(id, record);
+        }
+      }
+      const written = new Set(), visiting = new Set();
+      function importRecord(record) {
+        if (!record || written.has(record)) return;
+        if (visiting.has(record)) fail('invalid_import_dependency');
+        visiting.add(record);
+        const preceding = previous.get(record);
+        if (preceding !== record) importRecord(preceding);
+        for (const item of record.extraction.items) {
+          for (const reference of [item.linksTo, item.corrects]) {
+            const prerequisite = owners.get(reference);
+            if (prerequisite !== record) importRecord(prerequisite);
+          }
+        }
         const queued = ingest(record.source, 'local-snapshot-v1');
         if (queued.status === 'completed') {
           const receipt = db.prepare('SELECT result_hash FROM jobs WHERE id=?').get(queued.id);
           if (receipt.result_hash !== digest(record.extraction)) fail('extraction_version_conflict');
-          continue;
+        } else {
+          const job = claim({ jobId: queued.id });
+          if (!job) fail('import_job_unavailable');
+          complete(job, record.extraction);
         }
-        const job = claim({ jobId: queued.id });
-        if (!job) fail('import_job_unavailable');
-        complete(job, record.extraction);
+        visiting.delete(record);
+        written.add(record);
       }
+      for (const record of records) importRecord(record);
       return state().metrics;
     });
   }
