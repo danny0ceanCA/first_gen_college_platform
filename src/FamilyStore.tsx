@@ -7,9 +7,9 @@ import {withRequestDeadline} from './requestDeadline.mjs';
 import {loadLocal,saveLocal,type StudentProfile} from './planning';
 
 export type Account={firstName:string;email:string;role?:'parent'|'student';welcomeHeard?:boolean;usedVoice?:boolean};
-type Family={account:Account;students:StudentProfile[];returningUser?:boolean;recordVoiceExperience?:(welcomeHeard:boolean)=>Promise<void>};
+type Family={account:Account;students:StudentProfile[];supportsVoiceStudentSelection?:boolean;returningUser?:boolean;recordVoiceExperience?:(welcomeHeard:boolean)=>Promise<void>};
 type Store=Family&{cloud:boolean;loading:boolean;error:boolean;errorCode:string;saving:boolean;reload:()=>void;completeOnboarding:(firstName:string,role:'parent'|'student',student?:StudentProfile,onboardingAttemptId?:string)=>Promise<boolean>;saveAccount:(account:Account)=>Promise<boolean>;saveStudent:(student:StudentProfile)=>Promise<boolean>;removeStudent:(id:string)=>Promise<boolean>};
-const Context=createContext<Store|null>(null);
+const Context=createContext<(Store&{openingStudentId?:string;chooseOpeningStudent:(studentId?:string)=>void})|null>(null);
 export function useFamily(){const store=useContext(Context);if(!store)throw new Error('FamilyProvider is required');return store;}
 
 export function FamilyProvider({children,previewStudents}:{children:ReactNode;previewStudents:StudentProfile[]}){
@@ -21,8 +21,20 @@ export function FamilyProvider({children,previewStudents}:{children:ReactNode;pr
  const [visitedBefore]=useState(()=>loadLocal<boolean>(`${scope}.visited.v1`,false)===true);
  useEffect(()=>{saveLocal(`${scope}.visited.v1`,true);},[scope]);
  const [family,setFamily]=useState<Family>(()=>({account:loadLocal<Account>(accountKey,{firstName:'',email:''}),students:loadLocal<StudentProfile[]>(`${scope}.students.v1`,cloud?[]:previewStudents)}));
+ // Only an explicit chooser action in this account's current workspace can start
+ // a call in student scope. The default/restored navigation tab is independent.
+ const [openingChoice,setOpeningChoice]=useState<{subject:string;studentId:string}>();
+ useEffect(()=>browserPrivacy.subscribe(event=>{
+  if(event.type==='end')setOpeningChoice(undefined);
+  if(event.type==='forget'&&event.target?.studentRemoved)setOpeningChoice(choice=>choice?.studentId===event.target?.studentId?undefined:choice);
+ }),[]);
  const [loading,setLoading]=useState(cloud),[error,setError]=useState(false),[saving,setSaving]=useState(false),[attempt,setAttempt]=useState(0);
  const [errorCode,setErrorCode]=useState('');
+ const canChoose=cloud&&!loading&&!error&&family.supportsVoiceStudentSelection===true;
+ const openingStudentId=canChoose&&openingChoice?.subject===user?.sub&&family.students.some(student=>student.id===openingChoice?.studentId)?openingChoice?.studentId:undefined;
+ function chooseOpeningStudent(studentId?:string){
+  setOpeningChoice(canChoose&&studentId&&user?.sub&&family.students.some(student=>student.id===studentId)?{studentId,subject:user.sub}:undefined);
+ }
  const busy=useRef(false);
  async function request(operation:Record<string,unknown>,signal?:AbortSignal):Promise<Family>{
   return withRequestDeadline(async requestSignal=>{
@@ -69,7 +81,7 @@ export function FamilyProvider({children,previewStudents}:{children:ReactNode;pr
   if(cloud){const next=await request({action:welcomeHeard?'welcome-heard':'voice-used'});setFamily(previous=>({...previous,account:{...previous.account,welcomeHeard:next.account.welcomeHeard,usedVoice:next.account.usedVoice}}));}
   else setFamily(previous=>{const account={...previous.account,usedVoice:true,welcomeHeard:previous.account.welcomeHeard||welcomeHeard};saveLocal(accountKey,account);return {...previous,account};});
  }
- return <Context.Provider value={{...family,recordVoiceExperience,returningUser:visitedBefore||!!family.account.firstName.trim(),cloud,loading,error,errorCode,saving,reload:()=>setAttempt(n=>n+1),
+ return <Context.Provider value={{...family,openingStudentId,chooseOpeningStudent,recordVoiceExperience,returningUser:visitedBefore||!!family.account.firstName.trim(),cloud,loading,error,errorCode,saving,reload:()=>setAttempt(n=>n+1),
   completeOnboarding:(firstName,role,student,onboardingAttemptId)=>{const account={...family.account,firstName,role};return mutate({action:'complete-onboarding',account,...(onboardingAttemptId?{onboardingAttemptId}:{}),...(student?{student}:{})},{account,students:student?(family.students.some(s=>s.id===student.id)?family.students.map(s=>s.id===student.id?student:s):[...family.students,student]):family.students});},
   saveAccount:details=>{const account={...family.account,...details};return mutate({action:'save-account',account},{...family,account});},
   saveStudent:async student=>{const saved=await mutate({action:'save-student',student},{...family,students:family.students.some(s=>s.id===student.id)?family.students.map(s=>s.id===student.id?student:s):[...family.students,student]});if(saved&&user?.sub)notifyMemoryContext(user.sub,student.id);return saved;},

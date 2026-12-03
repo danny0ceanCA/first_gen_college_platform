@@ -47,7 +47,7 @@ def main():
     queue += [u for u in re.findall(r'https://developers\.openai\.com/[^\s)>]+', index)
               if '/responses' in u or '/resources/conversations' in u]
     # Include the related guides already selected for Origen in the saved reference.
-    reference = (ROOT.parent / 'OPENAI_RESPONSES_REFERENCE.md').read_text()
+    reference = (ROOT.parent / 'OPENAI_RESPONSES_REFERENCE.md').read_text(encoding='utf-8')
     queue += re.findall(r'https://developers\.openai\.com/[^\s)>]+', reference)
     queue = [u for u in queue if not u.endswith('llms.txt')]
     seen, entries, failures = set(), [], []
@@ -62,7 +62,7 @@ def main():
             destination = ROOT / 'pages' / path
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(body)
-            entries.append({'source': url, 'download_url': resolved, 'file': str(destination.relative_to(ROOT)),
+            entries.append({'source': url, 'download_url': resolved, 'file': destination.relative_to(ROOT).as_posix(),
                             'retrieved_at': datetime.now(timezone.utc).isoformat(), 'sha256': hashlib.sha256(body).hexdigest()})
             print('Saved', path, flush=True)
             # Follow links from the two supplied entry pages. Within their Responses

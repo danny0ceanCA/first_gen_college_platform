@@ -30,8 +30,8 @@
       "download_url": "https://developers.openai.com/api/docs/guides/decisions-voice.md",
       "file": "pages/api/docs/guides/decisions-voice.md",
       "category": "decisions",
-      "retrieved_at": "2026-11-08T02:01:09.426940+00:00",
-      "sha256": "1898af78aa4b82c0fc4307e1d5753f438f20b11b1282b82bcdda584518777123",
+      "retrieved_at": "2026-12-03T20:10:19.178218+00:00",
+      "sha256": "f87393bb46cb67d7c0f982f5c720b4f75c74e17887bad85401a835864406638f",
       "bytes": 13529
     },
     {
@@ -57,36 +57,36 @@
       "download_url": "https://developers.openai.com/api/docs/guides/live.md",
       "file": "pages/api/docs/guides/live.md",
       "category": "supporting-guidance",
-      "retrieved_at": "2026-11-08T02:01:12.959295+00:00",
-      "sha256": "9f553eb5f3fdf2013519a868886132284ac3166c50dce180d07225f6fe678420",
-      "bytes": 6299
+      "retrieved_at": "2026-12-03T20:10:19.174545+00:00",
+      "sha256": "f7ad5a270ed2f3bb815de89cdf4c841f687046e890f87dd3f4c4b2ea73d8a080",
+      "bytes": 6650
     },
     {
       "source": "https://developers.openai.com/api/docs/guides/live-conversations",
       "download_url": "https://developers.openai.com/api/docs/guides/live-conversations.md",
       "file": "pages/api/docs/guides/live-conversations.md",
       "category": "supporting-guidance",
-      "retrieved_at": "2026-11-08T02:01:09.558913+00:00",
-      "sha256": "d9f153e0c84bbe5aceb5593bbab98a62b1f8a589aaadeb34e144a03294d9ec89",
-      "bytes": 52846
+      "retrieved_at": "2026-12-03T20:10:19.207908+00:00",
+      "sha256": "2312042bda4413d048062cf839d0778adaace93fe0d4a322e66c553adeaece95",
+      "bytes": 55444
     },
     {
       "source": "https://developers.openai.com/api/docs/guides/live-delegation",
       "download_url": "https://developers.openai.com/api/docs/guides/live-delegation.md",
       "file": "pages/api/docs/guides/live-delegation.md",
       "category": "supporting-guidance",
-      "retrieved_at": "2026-11-08T02:01:09.567296+00:00",
-      "sha256": "fbf98b070ce283b1ffbc91ebe86accb277c02f4afac84dafe89c1680263d0383",
-      "bytes": 56010
+      "retrieved_at": "2026-12-03T20:10:19.362626+00:00",
+      "sha256": "b34b0b43c6471068be89bf37c6e765da5f6fc3246a3dd2b134a4d39d50edfd7e",
+      "bytes": 56727
     },
     {
       "source": "https://developers.openai.com/api/docs/guides/live-prompting",
       "download_url": "https://developers.openai.com/api/docs/guides/live-prompting.md",
       "file": "pages/api/docs/guides/live-prompting.md",
       "category": "supporting-guidance",
-      "retrieved_at": "2026-11-08T02:01:09.648323+00:00",
-      "sha256": "6b3d4207d3d2a47f3b819e8244b43f744499e81c4f7e34b77bddc55af7df2c57",
-      "bytes": 43806
+      "retrieved_at": "2026-12-03T20:10:19.354621+00:00",
+      "sha256": "400a74e63e5309ffa40ed27ef00e46ccceb6cf49babb7c169ea79973b04e38f9",
+      "bytes": 44231
     },
     {
       "source": "https://developers.openai.com/api/docs/guides/private-link",
@@ -129,27 +129,27 @@
       "download_url": "https://developers.openai.com/api/docs/guides/voice-agents.md",
       "file": "pages/api/docs/guides/voice-agents.md",
       "category": "supporting-guidance",
-      "retrieved_at": "2026-11-08T02:01:09.797294+00:00",
-      "sha256": "514995ddc6f775e382127a5db29bdef06b4f5002386406f5cf82cbbd269dd2d2",
-      "bytes": 10080
+      "retrieved_at": "2026-12-03T20:10:19.395458+00:00",
+      "sha256": "e84517c7efdd05d141c9148686bad386bf2e43b85b8b86497199e1d4f84ffb47",
+      "bytes": 10056
     },
     {
       "source": "https://developers.openai.com/api/docs/guides/voice-server-controls",
       "download_url": "https://developers.openai.com/api/docs/guides/voice-server-controls.md",
       "file": "pages/api/docs/guides/voice-server-controls.md",
       "category": "supporting-guidance",
-      "retrieved_at": "2026-11-08T02:01:09.811874+00:00",
-      "sha256": "5d5674791b0c7f2d6acc6890c5241b5d5c98efc8a818b06aff60c687d096778d",
-      "bytes": 22736
+      "retrieved_at": "2026-12-03T20:10:19.473921+00:00",
+      "sha256": "c46baba0ff64142deeec545b702872f078d87a180410423fb11ec262fb6b7df1",
+      "bytes": 31315
     },
     {
       "source": "https://developers.openai.com/api/docs/guides/voice-webrtc",
       "download_url": "https://developers.openai.com/api/docs/guides/voice-webrtc.md",
       "file": "pages/api/docs/guides/voice-webrtc.md",
       "category": "supporting-guidance",
-      "retrieved_at": "2026-11-08T02:01:12.907569+00:00",
-      "sha256": "868c18a56c0cc60d2d01626e18308aaad1cf2f89febd9e850198ab0c4e30fe1c",
-      "bytes": 41424
+      "retrieved_at": "2026-12-03T20:10:19.475704+00:00",
+      "sha256": "8307f852d18ba32bfd22d96039429598d2da1144cb31f69e1190a5dc16726685",
+      "bytes": 66426
     },
     {
       "source": "https://developers.openai.com/api/docs/guides/your-data",
@@ -237,27 +237,27 @@
       "download_url": "https://developers.openai.com/api/reference/resources/live/methods/create.md",
       "file": "pages/api/reference/resources/live/methods/create.md",
       "category": "supporting-guidance",
-      "retrieved_at": "2026-11-08T02:01:10.479267+00:00",
-      "sha256": "5c7289656e05f2b7b8c31c9f5ea99dc04ac51e8b07e4591860940f0cb29dbbfc",
-      "bytes": 42259
+      "retrieved_at": "2026-12-03T20:10:19.678983+00:00",
+      "sha256": "589f69dc08416ad34ed3123da413ce3e2a8fed523043d670408f3f4163629b81",
+      "bytes": 47911
     },
     {
       "source": "https://developers.openai.com/api/reference/resources/live/primary-websocket",
       "download_url": "https://developers.openai.com/api/reference/resources/live/primary-websocket.md",
       "file": "pages/api/reference/resources/live/primary-websocket.md",
       "category": "supporting-guidance",
-      "retrieved_at": "2026-11-08T02:01:10.659123+00:00",
-      "sha256": "d1d7071a9034840834d21fa9992070b10f64cce80960e774ed79277b0b3167a8",
-      "bytes": 384993
+      "retrieved_at": "2026-12-03T20:10:19.710940+00:00",
+      "sha256": "b79a346eb75bb5f06a40546e0de9b41c6668015968837c9979b697815eda1c20",
+      "bytes": 407165
     },
     {
       "source": "https://developers.openai.com/api/reference/resources/live/sideband-websocket",
       "download_url": "https://developers.openai.com/api/reference/resources/live/sideband-websocket.md",
       "file": "pages/api/reference/resources/live/sideband-websocket.md",
       "category": "supporting-guidance",
-      "retrieved_at": "2026-11-08T02:01:10.858221+00:00",
-      "sha256": "efcb6e9a56cc17a88ac9a61bcfb1c5414cda60f12c6db1b34cd71b957593448f",
-      "bytes": 346844
+      "retrieved_at": "2026-12-03T20:10:19.774870+00:00",
+      "sha256": "a2efdababafab84b0ebd59699e9c7f6069e5668904f5b4e458eec92ed1c33b23",
+      "bytes": 365315
     },
     {
       "source": "https://developers.openai.com/api/reference/responses/overview",

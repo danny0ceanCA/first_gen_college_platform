@@ -1,9 +1,69 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {Readable} from 'node:stream';import {createProfileVoiceHandler,voiceSession} from './profile-voice.mjs';import {studentLiveSession,studentLiveInstructions,studentLiveUpdate,negotiateStudentLive,studentVoiceModel,studentSelectionRecovery} from './student-live-session.mjs';
+import {Readable} from 'node:stream';import {createProfileVoiceHandler,voiceSession} from './profile-voice.mjs';import {studentLiveSession,studentLiveInstructions,studentLiveUpdate,negotiateStudentLive,studentVoiceModel,studentSelectionRecovery,liveOpeningLine} from './student-live-session.mjs';
 import {fixture} from './family-fixture.mjs';
 import {buildOpeningBrief} from './voice-opening-brief.mjs';
 import {confirmedTargetContinuation} from '../src/voiceHandoff.mjs';
+test('ordinary speech trial is selected only by the local server',()=>{
+ const input={language:'en',mode:'planning',role:'student',studentId:'fictional',targetConfirmed:true,profile:{}};
+ const config=voiceSession(input,{});
+ const current=studentLiveSession(config,input).instructions;
+ const local={NODE_ENV:'development',ORIGEN_LOCAL_SPEECH_TRIAL:'shorter'};
+ assert.notEqual(studentLiveSession(config,input,[],local).instructions,current);
+ for(const hosted of [{RENDER:'true'},{RENDER_SERVICE_ID:'example'}]){
+  assert.equal(studentLiveSession(config,input,[],{...local,...hosted}).instructions,current);
+ }
+ assert.equal(studentLiveSession(config,{...input,shorterSpeech:true,...local}).instructions,current);
+ assert.equal(studentLiveSession(config,input,[],{ORIGEN_LOCAL_SPEECH_TRIAL:'shorter'}).instructions,current);
+});
 const teaching={id:'published-teaching',revision:14,content:{topic:'admissions',title:'Student background',deliveryStyle:'Warm, patient and encouraging.',conversationApproach:'Acknowledge uncertainty, then offer concrete choices.',example:'Your experiences are worth exploring.'}};
+for(const language of ['en','es'])test(`${language}: switching Live versions preserves voice, tools, onboarding, and the conversation after the greeting`,()=>{
+ for(const scenario of [
+  {mode:'profile',onboarding:true,collectAccount:true,saveOnboarding:true},
+  {mode:'planning',routeConversations:true,targetConfirmed:false,students:[{id:'test',name:'Alex'}]},
+  {mode:'finance',studentId:'test',targetConfirmed:true},
+ ]){
+  const input={language,voiceProtocol:'live-v1',role:'parent',profile:{},...scenario};
+  function session(model){
+   const config=voiceSession(input,{OPENAI_MODEL_VOICE:model});
+   return studentLiveSession(config,input,[teaching]);
+  }
+  const legacy=session('gpt-live-1'),updated=session('gpt-live-1.1');
+  const expectedInstructions=legacy.instructions
+   .replaceAll('Do not generate <|SpawnThinking|>','Do not delegate')
+   .replaceAll('Generate <|SpawnThinking|>','Delegate to the backend')
+   .replaceAll('generate <|SpawnThinking|>','delegate to the backend');
+  assert.match(updated.instructions,/Delegate to the backend when:/);
+  assert.doesNotMatch(updated.instructions,/SpawnThinking/);
+  if(scenario.onboarding){
+   assert.deepEqual(updated,{...legacy,model:'gpt-live-1.1',instructions:expectedInstructions});
+  }else{
+   const greeting=language==='en'?'Hi':'Hola';
+   assert.match(updated.instructions,new RegExp('first spoken word must be exactly '+greeting));
+   assert.match(updated.input[0].content[0].text,/Wait for the application's opening cue/);
+   assert.match(updated.input[0].content[0].text,scenario.targetConfirmed?/target is already set/:/not chosen/);
+   assert.deepEqual(updated.audio,legacy.audio);
+   assert.deepEqual(updated.delegation.responses.tools,legacy.delegation.responses.tools);
+   assert.equal(updated.delegation.responses.model,legacy.delegation.responses.model);
+   assert.equal(updated.instructions.split('# Backchannel policy')[1],expectedInstructions.split('# Backchannel policy')[1]);
+  }
+ }
+});
+for(const language of ['en','es'])test(`${language}: the ordinary opening asks whom only while a routed family has no selection`,()=>{
+ const base={language,mode:'planning',role:'parent',routeConversations:true,experience:{usedVoice:true}};
+ const line=input=>liveOpeningLine({...base,...input},'gpt-live-1.1');
+ const scopeQuestion=language==='es'?/De quién/:/Who would/;
+ const invitation=language==='es'?/De qué/:/on your mind/;
+ assert.match(line({targetConfirmed:false}),scopeQuestion);
+ for(const input of [{targetConfirmed:true,studentId:'a'},{targetConfirmed:true,studentId:null},{role:'student',routeConversations:false}]){
+  assert.match(line(input),invitation);
+  assert.doesNotMatch(line(input),scopeQuestion);
+ }
+ for(const override of [{onboarding:true},{continuing:true},{continuity:[{role:'user',text:'question'}]},
+  {scopeRestart:true},{workspaceFocus:{kind:'topic'}},{openingDecision:{opening:{kind:'action'}}},{openingDecision:{claim:{claimId:'test'}}}]){
+  assert.equal(line(override),undefined);
+ }
+ assert.equal(liveOpeningLine(base,'gpt-live-1'),undefined);
+});
 for(const language of ['en','es'])test(`${language}: selection recovery metadata is bounded and restricted to an unconfirmed routed scope`,()=>{
  const input={language,role:'parent',mode:'planning',routeConversations:true,targetConfirmed:false,
   students:[{id:'private-id-a',name:'Aiden',notes:'PRIVATE_NOTES'},{id:'private-id-e',name:'Élodie'}],profile:{name:'PRIVATE_PROFILE'}};
@@ -23,12 +83,12 @@ for(const language of ['en','es'])test(`${language}: selection recovery metadata
  assert.equal(provider.selectionRecovery,undefined);assert.equal(provider.delegation.responses.selectionRecovery,undefined);
 });
 
-test('authorized initial control and direct-client receipts share server-owned selection metadata, never provider settings',async()=>{
+for(const model of ['gpt-live-1','gpt-live-1.1'])test(`${model}: authorized calls retain background research and server-owned selection metadata`,async()=>{
  const f=await fixture(),registered=[],provider=[];
  try{
   await f.run('selection-parent',{action:'complete-onboarding',account:{firstName:'Parent',email:'',role:'parent'},student:{id:'aiden',name:'Aiden',stage:'College',interest:'PRIVATE_INTEREST',gpa:'',color:'lilac'}});
   const control={available:true,register:value=>{registered.push(value);return {protocol:'server-v1',id:'test-control'};}};
-  const handler=createProfileVoiceHandler({OPENAI_API_KEY:'synthetic',ORIGEN_LIVE_SERVER_CONTROL:'true'},async(_url,options)=>{
+  const handler=createProfileVoiceHandler({OPENAI_API_KEY:'synthetic',OPENAI_MODEL_VOICE:model,ORIGEN_LIVE_SERVER_CONTROL:'true',ORIGEN_BACKGROUND_RESEARCH:'true'},async(_url,options)=>{
    provider.push(JSON.parse(options.body).session);return new Response(JSON.stringify({session:{id:'synthetic-session'},transport:{sdp:'v=0\r\nanswer'}}),{status:201});
   },()=>{},f.pool,control);
   for(const language of ['en','es'])for(const serverControl of [true,false]){
@@ -38,6 +98,9 @@ test('authorized initial control and direct-client receipts share server-owned s
    const req=Object.assign(Readable.from([JSON.stringify(body)]),{url:'/api/profile-voice',method:'POST',headers:{'content-type':'application/json','x-origen-session':crypto.randomUUID()},origenAuthorized:true,origenIdentity:{sub:'selection-parent'},origenPermissionRevision:1});
    await handler(req,{writeHead:value=>status=value,end:value=>data=JSON.parse(value)},()=>assert.fail('wrong route'));
    assert.equal(status,200,JSON.stringify(data));
+   assert.equal(data.backgroundResearch,true);
+   assert.equal(provider.at(-1).model,model);
+   assert.equal(provider.at(-1).delegation.responses.tools.some(t=>t.name==='read_research_details'),serverControl);
    assert.deepEqual(data.voiceSession.selectionRecovery,{pending:true,names:['Aiden']});
    if(serverControl)assert.deepEqual(registered.at(-1).config.selectionRecovery,data.voiceSession.selectionRecovery);
    assert.equal(provider.at(-1).selectionRecovery,undefined);assert.equal(provider.at(-1).delegation.responses.selectionRecovery,undefined);
@@ -61,12 +124,14 @@ test('Live negotiation uses the documented WebRTC transport and preserves error 
  const failure=await negotiateStudentLive(async()=>new Response('{"error":{"code":"model_not_found"}}',{status:404}),'synthetic',{instructions:'',tools:[]},{sdp:'v=0',language:'es'});assert.equal(failure.response.status,404);assert.equal((await failure.response.json()).error.code,'model_not_found');
 });
 
-test('New student clients default to Live; older tabs and explicit rollback retain Realtime',async()=>{
+for(const model of ['gpt-live-1','gpt-live-1.1'])test(`${model}: the normal caller path negotiates Live, older tabs and explicit rollback retain Realtime`,async()=>{
  assert.equal(studentVoiceModel({voiceProtocol:'live-v1'}),'gpt-live-1');assert.equal(studentVoiceModel({}),'gpt-realtime-2.1');assert.equal(studentVoiceModel({voiceProtocol:'live-v1'},{OPENAI_MODEL_VOICE:'gpt-realtime-2.1'}),'gpt-realtime-2.1');
- let calls=0;const handler=createProfileVoiceHandler({OPENAI_API_KEY:'synthetic'},async(url,options)=>{calls++;assert.ok(url.endsWith('/live/sessions'));assert.equal(JSON.parse(options.body).session.model,'gpt-live-1');return new Response(JSON.stringify({session:{id:'isolated'},transport:{sdp:'v=0\r\nanswer'}}),{status:201});});
+ const env=model==='gpt-live-1'?{OPENAI_API_KEY:'synthetic'}:{OPENAI_API_KEY:'synthetic',OPENAI_MODEL_VOICE:model};
+ assert.equal(studentVoiceModel({},env),'gpt-realtime-2.1');
+ let calls=0;const handler=createProfileVoiceHandler(env,async(url,options)=>{calls++;assert.ok(url.endsWith('/live/sessions'));assert.equal(JSON.parse(options.body).session.model,model);return new Response(JSON.stringify({session:{id:'isolated'},transport:{sdp:'v=0\r\nanswer'}}),{status:201});});
  let status,data;const input={sdp:'v=0\r\noffer',voiceProtocol:'live-v1',language:'en',role:'student',mode:'planning',profile:{name:'Synthetic',stage:'Community college'}};
  const invoke=async body=>{await handler(Object.assign(Readable.from([JSON.stringify(body)]),{url:'/api/profile-voice',method:'POST',headers:{host:'127.0.0.1:5173',origin:'http://127.0.0.1:5173','content-type':'application/json'}}),{writeHead:value=>status=value,end:value=>data=JSON.parse(value)},()=>assert.fail());};
- await invoke(input);assert.equal(status,200);assert.equal(data.voiceProvider,'live');assert.equal(data.voiceSession.language,'en');assert.equal(data.voiceSession.max_output_tokens,1500);assert.ok(!JSON.stringify(data).includes('Bearer'));assert.equal(calls,1);
+ await invoke(input);assert.equal(status,200);assert.equal(data.voiceProvider,'live');assert.equal(data.voiceSession.model,model);assert.equal(data.voiceSession.language,'en');assert.equal(data.voiceSession.max_output_tokens,1500);assert.ok(!JSON.stringify(data).includes('Bearer'));assert.equal(calls,1);
  await invoke({...input,action:'update-guide',mode:'finance'});assert.equal(status,200);assert.equal(data.session.liveInstructions,'');assert.equal(data.session.liveContext.version,'student-live-context-v1');assert.equal(data.session.max_output_tokens,1500);assert.equal(calls,1);
  await invoke({...input,voiceProtocol:'other'});assert.equal(status,400);assert.equal(calls,1);
 });

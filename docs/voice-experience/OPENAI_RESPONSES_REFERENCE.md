@@ -32,8 +32,19 @@ Consult these alongside the Responses overview when changing the voice integrati
 - [Prompting GPT-Live](https://developers.openai.com/api/docs/guides/live-prompting)
 - [Managing GPT-Live sessions](https://developers.openai.com/api/docs/guides/live-conversations)
 - [Voice server controls](https://developers.openai.com/api/docs/guides/voice-server-controls?api=live)
+- [Starting a Live session](https://developers.openai.com/api/docs/guides/live)
+- [Migrating and validating a voice integration](https://developers.openai.com/api/docs/guides/live-migration)
+- [GPT-Live-1.1 model](https://developers.openai.com/api/docs/models/gpt-live-1.1)
+- [GPT-Live-1 model](https://developers.openai.com/api/docs/models/gpt-live-1)
+- [Model deprecation dates](https://developers.openai.com/api/docs/deprecations)
 
 Origen's priority is natural, warm conversation while research happens in the background. Review the current implementation and these references together; the standalone Responses API and Live's managed Responses delegation do not have interchangeable event contracts.
+
+## Comparing GPT-Live versions
+
+OpenAI announced the retirement of `gpt-live-1` on December 1, 2026, with shutdown on June 1, 2027. Both versions use the Live sessions endpoint. OpenAI reports better transcription and more consistent accent and voice across languages for 1.1. Its published active and eligible WebRTC standby rates match version 1. Each model has its own concurrent-session limit. [Model 1.1](responses/pages/api/docs/models/gpt-live-1.1.md) · [Model 1](responses/pages/api/docs/models/gpt-live-1.md) · [Deprecations](responses/pages/api/docs/deprecations.md)
+
+For Origen's local comparison, give both models the same introduction, language, voice, listening policy and backend capabilities. Express the handoff and its exceptions in ordinary language for 1.1. Use the legacy `<|SpawnThinking|>` wording for version 1. Both accept the same context events. Verify a lookup with the backend event, its spoken answer with the assistant transcript, and audible delivery with the audio. [Prompting](responses/pages/api/docs/guides/live-prompting.md) · [Session events](responses/pages/api/docs/guides/live-conversations.md) · [Migration validation](responses/pages/api/docs/guides/live-migration.md)
 
 ## Local documentation library
 

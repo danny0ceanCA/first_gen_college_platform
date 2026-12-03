@@ -120,7 +120,8 @@ export function createFamilyRepository(database,env=process.env){
    const row=(await client.query('SELECT first_name,email,role,welcome_heard_at,voice_used_at FROM origen_accounts WHERE id=$1',[owner])).rows[0];
    const students=await readFamilyProfiles(client,owner);
    await client.query('COMMIT');transaction=false;
-   return {account:{firstName:row.first_name,email:row.email,...(row.role?{role:row.role}:{}),welcomeHeard:!!row.welcome_heard_at,usedVoice:!!row.voice_used_at},students};
+   return {account:{firstName:row.first_name,email:row.email,...(row.role?{role:row.role}:{}),welcomeHeard:!!row.welcome_heard_at,usedVoice:!!row.voice_used_at},students,
+    ...(row.role==='parent'&&env.OPENAI_MODEL_VOICE==='gpt-live-1.1'?{supportsVoiceStudentSelection:true}:{})};
   }catch(error){if(transaction)await client.query('ROLLBACK').catch(()=>{});throw error;}
   finally{client.release();}
  };

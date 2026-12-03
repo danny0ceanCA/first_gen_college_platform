@@ -13,8 +13,8 @@ import {reviewRequestVoiceTools,reviewRequestVoiceInstructions,reviewRequestFoll
 import {reviewFollowupsEnabled,studentUpdatesEnabled} from './review-requests.mjs';
 import {loadRelevantCoordinatorGuidance} from './coordinator-voice-context.mjs';
 import {coordinatorFeedbackEnabled} from './coordinator-feedback.mjs';
-import {negotiateStudentLive,studentLiveUpdate,studentVoiceModel,studentSelectionRecovery} from './student-live-session.mjs';
-import {studentLiveRouting} from './live-delegation-policy.mjs';
+import {negotiateStudentLive,studentLiveUpdate,studentVoiceModel,studentSelectionRecovery,liveOpeningMode,liveOpeningLine} from './student-live-session.mjs';
+import {isStudentLiveModel,studentLiveRouting} from './live-delegation-policy.mjs';
 import {comparisonUpdateTool} from './voice-comparison-update.mjs';
 import {prepareTeachingAccess,teachingSituationQuery} from './teaching-library.mjs';
 import {voiceMemoryPrompt,conversationVoicePrompt,profileVoicePrompt,voiceFlowPrompt,voiceToolPrompt} from './voice-prompts.mjs';
@@ -50,7 +50,7 @@ import {createGuidanceRepository,guidanceConfig,guidanceEnabled,bindGuidanceIden
 export const profileFields = ['name','stage','gpa','school','interest','activities','goals','needs','notes','institutions','entryTerm'];
 
 export function voiceSession(input, env) {
-  const routing=scopeRouting(input),scopePending=Boolean(routing&&!input.targetConfirmed);
+  const routing=scopeRouting(input,env.OPENAI_MODEL_VOICE),scopePending=Boolean(routing&&!input.targetConfirmed);
   const profile=Object.fromEntries(profileFields.map(k=>[k,scopePending?'':typeof input.profile?.[k]==='string'?input.profile[k].slice(0,2000):'']));
   const memory=scopePending?[]:selectConversationMemory(Array.isArray(input.memory)?input.memory:[],input.mode).map(m=>{
     const text=String(m.summary||'');
@@ -69,7 +69,8 @@ export function voiceSession(input, env) {
   if(routing&&!scopePending)session.tools.push(routing.tool);
   session.tools=session.tools.map(t=>t.name.startsWith('lookup_')?{...t,parameters:{...t.parameters,properties:{...t.parameters.properties,language:{type:'string',enum:['en','es']}},required:[...t.parameters.required,'language']}}:t);
   session.tools.push({type:'function',name:'set_conversation_language',description:'Change the response language when the user clearly requests it or speaks an understandable question or sentence in the other language. Do not switch for names, acronyms, quoted terms, silence or unclear audio.',parameters:{type:'object',properties:{language:{type:'string',enum:['en','es']}},required:['language'],additionalProperties:false}});
-  if(session.model!=='gpt-live-1'&&!scopePending&&(planning||finance||admissions))session.tools.push(binderTopicTool);
+  const live=isStudentLiveModel(session.model);
+  if(!live&&!scopePending&&(planning||finance||admissions))session.tools.push(binderTopicTool);
   if(input.collectAccount===true&&input.mode==='profile'&&!scopePending)session.tools.push({type:'function',name:'propose_account',description:'Immediately record each explicitly stated account field as an unsaved onboarding draft, even if only firstName or role is known. Never invent a missing field or substitute a student name for a parent name.',parameters:{type:'object',properties:{firstName:{type:'string'},role:{type:'string',enum:['parent','student']}},required:[],minProperties:1,additionalProperties:false}});
   if(setup&&!scopePending)session.tools.push({type:'function',name:'review_onboarding_profile',description:'Make the current populated draft ready for final review only after account name and role, student name, education stage (or explicitly unknown), and the optional question answered or declined. First apply every supplied detail with draft tools. Then give a brief recap and ask whether to save. This does not save or grant consent.',parameters:{type:'object',properties:{education_stage_addressed:{type:'boolean',enum:[true]}},required:['education_stage_addressed'],additionalProperties:false}});
   if(input.saveOnboarding===true&&(input.collectAccount===true||input.onboarding===true)&&input.mode==='profile'&&!scopePending)session.tools.push({type:'function',name:'save_onboarding_profile',description:'Save the current onboarding account and student profile only after the user asks to save, in English or Spanish. The live call continues. First propose all details shared in this turn. Do not claim a save until this tool reports success.',parameters:{type:'object',properties:{requested_by_user:{type:'boolean',enum:[true]}},required:['requested_by_user'],additionalProperties:false}});
@@ -95,8 +96,9 @@ export function voiceSession(input, env) {
   }
   const parts=[
     scopePending?'# Role & Objective\nYou are Origen, an AI college voice guide. Confirm the conversation target before substantive guidance.':!profileMode?conversationVoicePrompt(input,profile):profileVoicePrompt(input,profile),
-    session.model==='gpt-live-1'?collegeBackendStyle:collegeVoiceStyle,
-    voiceFlowPrompt(input,{usedApp:input.experience?.usedApp===true||usedVoice,usedVoice,scopePending,hasContinuity:turns.length>0}),
+    live?collegeBackendStyle:collegeVoiceStyle,
+    voiceFlowPrompt(input,{usedApp:input.experience?.usedApp===true||usedVoice,usedVoice,scopePending,hasContinuity:turns.length>0,
+      openingWord:session.model==='gpt-live-1.1'&&!setup&&!profileMode&&input.language==='en'?'Hi':'Hola'}),
     voiceOrientationInstructions(input,{includeHistory:false}),
     voiceToolPrompt(session.tools,input),
   ];
@@ -109,7 +111,7 @@ export function voiceSession(input, env) {
   if(!setup&&!scopePending){
     parts.push(binderInstructions({canHighlight:has('highlight_binder_topics')}));
     parts.push(workspaceInstructions(input.workspace,{continuing:input.continuing===true||turns.length>0,selectedNow:input.workspaceRefreshOnly!==true,canWrite:has('save_student_memory')||has('correct_binder_item')}));
-    parts.push(memoryInstructions(input.studentBrief,{canWrite:has('save_student_memory'),includeEvidenceInstructions:session.model!=='gpt-live-1'||!input.workspace?.available}));
+    parts.push(memoryInstructions(input.studentBrief,{canWrite:has('save_student_memory'),includeEvidenceInstructions:!live||!input.workspace?.available}));
     parts.push(retrievalInstructions(input.historicalEvidence),continuityInstructions(input.returnContext));
     if(input.liveMemoryEnabled)parts.push(liveMemoryInstructionsFor(session.tools));
     if(responseVoice){parts.push(reviewResponseVoiceInstructions);if(input.reviewRequestVoice===true&&input.reviewFollowupVoice===true)parts.push(reviewFollowupVoiceInstructions);if(input.studentUpdateVoice===true&&input.reviewRequestVoice===true&&input.reviewFollowupVoice===true)parts.push(studentUpdateVoiceInstructions);}
@@ -340,7 +342,8 @@ export function createProfileVoiceHandler(env, request = fetch, log = ()=>{}, da
       }
       const verifyFocusedResponse=async()=>{if(input.openingDecision?.claim){const result=await createOpeningEvidenceRepository(database,env)(req.origenIdentity.sub,{action:'verify',studentId:input.studentId,conversationId:sessionId,claimId:input.openingDecision.claim.claimId});if(result.status!=='current')throw Object.assign(new Error('workspace_item_changed'),{status:409});}if(reviewResponseGuard&&(await verifyReviewResponseContext(database,req.origenIdentity.sub,input.studentId,reviewResponseGuard,env)).status!=='current')throw Object.assign(new Error('workspace_item_changed'),{status:409});};
       await verifyFocusedResponse();
-      const backgroundResearch=env.ORIGEN_BACKGROUND_RESEARCH==='true'&&config.model==='gpt-live-1'&&input.onboarding!==true&&!!database&&req.origenAuthorized===true;
+      const useLive=isStudentLiveModel(config.model);
+      const backgroundResearch=env.ORIGEN_BACKGROUND_RESEARCH==='true'&&useLive&&input.onboarding!==true&&!!database&&req.origenAuthorized===true;
       if(backgroundResearch){
         if(input.voiceControlProtocol==='server-v1'&&env.ORIGEN_RESEARCH_DELIVERY_V2==='true'&&env.ORIGEN_DECISIONS_COMPARISON_UPDATES==='true')
           config.tools.push(comparisonUpdateTool);
@@ -354,12 +357,17 @@ export function createProfileVoiceHandler(env, request = fetch, log = ()=>{}, da
         if(input.voiceControlProtocol==='server-v1')config.tools.push({type:'function',name:'read_research_details',description:env.ORIGEN_RESEARCH_DELIVERY_V2==='true'?'Read a retained report from this student’s current call when a requested detail or comparison is absent from the supplied briefs. This is a local read, not another search: omit any checking announcement before or after it. Use that report’s jobId and revision from its receipt/state; earlier completed reports remain available. Answer directly from its facts and reportState. Ordinary explanations use the briefs directly.':'Read the retained report for the current completed source check only when the caller asks for a supporting detail absent from the concise brief. This is a local read, not another search: omit any checking announcement before or after it. Use current jobId and revision from the accepted research receipt/state. Answer directly from its facts and reportState. Ordinary explanations use the supplied brief directly.',parameters:{type:'object',additionalProperties:false,properties:{jobId:{type:'string'},revision:{type:'integer',minimum:1}},required:['jobId','revision']}});
       }
       const controlScope={sessionId,studentId:input.studentId??null,confirmed:input.studentId!==undefined&&(!input.routeConversations||input.targetConfirmed===true)};
-      const controlConfig={type:'realtime',routingPolicy,language:input.language,onboarding:input.onboarding===true,instructions:config.instructions,tools:config.tools,tool_choice:config.tool_choice,max_output_tokens:config.max_output_tokens,selectionRecovery:studentSelectionRecovery(input,config.tools)};
+      const controlConfig={type:'realtime',model:config.model,routingPolicy,language:input.language,onboarding:input.onboarding===true,instructions:config.instructions,tools:config.tools,tool_choice:config.tool_choice,max_output_tokens:config.max_output_tokens,selectionRecovery:studentSelectionRecovery(input,config.tools)};
+      const openingMode=liveOpeningMode(input,config.model);
+      if(openingMode){
+        controlConfig.openingMode=openingMode;
+        controlConfig.openingLine=liveOpeningLine(input,config.model);
+      }
       const housingPlan=backgroundResearch&&controlScope.confirmed?input.housingPlan:undefined;
-      const liveUpdate=updating&&config.model==='gpt-live-1'?studentLiveUpdate(input,teachingAccess?.entries||[],config.tools,routingPolicy):{};
+      const liveUpdate=updating&&useLive?studentLiveUpdate(input,teachingAccess?.entries||[],config.tools,routingPolicy):{};
       const controlUpdateId=updating&&input.voiceControlProtocol==='server-v1'?voiceControl.stage(input.voiceControlId,req.origenIdentity.sub,{...controlConfig,...liveUpdate,housingPlan},controlScope):undefined;
-      if(updating){teachingOutcome='prepared';return send(200,{...(input.followUpProtocol==='student-follow-up-v1'?{followUpVoiceControls:!!liveMemorySession&&storedRole==='student',studentFollowUpVoice:input.studentFollowUpVoice,studentOutcomeVoice:input.studentOutcomeVoice,recommendationVoice:input.recommendationVoice}:{}),openingClaim:input.openingDecision?.claim,reviewResponseGuard,...(input.coordinatorLinking?{coordinatorLinking:true}:{}),reviewVoiceSession,liveMemorySession,memoryRevision,memoryPolicy,session:{...(controlUpdateId?{controlUpdateId}:{}),type:'realtime',instructions:config.instructions,tools:config.tools,tool_choice:config.tool_choice,max_output_tokens:config.max_output_tokens,...(config.model==='gpt-live-1'?{routingPolicy,...liveUpdate}:{})},guidance:tracked});}
-      const useLive=config.model==='gpt-live-1';let liveResult;const negotiate=providerOperation('voice.negotiate',request,{model:config.model});
+      if(updating){teachingOutcome='prepared';return send(200,{...(input.followUpProtocol==='student-follow-up-v1'?{followUpVoiceControls:!!liveMemorySession&&storedRole==='student',studentFollowUpVoice:input.studentFollowUpVoice,studentOutcomeVoice:input.studentOutcomeVoice,recommendationVoice:input.recommendationVoice}:{}),openingClaim:input.openingDecision?.claim,reviewResponseGuard,...(input.coordinatorLinking?{coordinatorLinking:true}:{}),reviewVoiceSession,liveMemorySession,memoryRevision,memoryPolicy,session:{...(controlUpdateId?{controlUpdateId}:{}),type:'realtime',instructions:config.instructions,tools:config.tools,tool_choice:config.tool_choice,max_output_tokens:config.max_output_tokens,...(useLive?{routingPolicy,...liveUpdate}:{})},guidance:tracked});}
+      let liveResult;const negotiate=providerOperation('voice.negotiate',request,{model:config.model});
       let response;
       if(useLive){liveResult=await measure('negotiate',()=>negotiateStudentLive(negotiate,env.OPENAI_API_KEY,config,input,teachingAccess?.entries||[],routingEnv));response=liveResult.response;}
       else{const form=new FormData();form.set('sdp',input.sdp);form.set('session',JSON.stringify(config));response=await measure('negotiate',()=>negotiate('https://api.openai.com/v1/realtime/calls',{method:'POST',headers:{Authorization:`Bearer ${env.OPENAI_API_KEY}`},body:form,signal:AbortSignal.timeout(25000)}));}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {liveSelectionBrief} from './liveSelectionBrief.mjs';
+import {liveSelectionBrief,selectionQuestion} from './liveSelectionBrief.mjs';
 
 const byteLength=value=>new TextEncoder().encode(JSON.stringify(value)).length;
 const studentId='11111111-2222-4333-8444-555555555555';
@@ -104,4 +104,74 @@ test('selection identity remains whole inside the bounded snapshot',()=>{
  const snapshot=liveSelectionBrief(context({name:'Aiden',goals:'Transfer; campus undecided.',school:'Synthetic Community College'}),'conditional_recap',callId);
  assert.equal(snapshot.callId,callId);assert.equal(snapshot.profile.name,'Aiden');assert.ok(byteLength(snapshot)<=480);
  assert.equal(liveSelectionBrief(context({name:'Aiden'}),'conditional_recap','x'.repeat(500)),null);
+});
+
+const savedInterest={kind:'interest',content:'Interested in history.',reportedBy:'student'};
+for(const [question,content] of [
+ ['Could we go over his housing?', 'I will rent off campus.'],
+ ['¿Cuánto cuesta el alquiler?', 'I will rent off campus.'],
+ ['Aiden. What would it cost him to go to Davis?', 'Will rent off campus.'],
+ ['Aiden. ¿Cuánto le costaría ir a Davis?', 'Vivirá fuera del campus. Aún no sabe con quién.'],
+ ['What about his essay?', 'The opening of my essay needs work.'],
+ ['¿Qué sigue con su ensayo?', 'The opening of my essay needs work.'],
+ ['How is the robotics project going?', 'They want to try robotics, but have not joined.'],
+ ['¿Cómo va lo de robótica?', 'Le gustaría probar robótica. Todavía no se ha inscrito.'],
+])test(`the clear question prioritizes a whole sourced record: ${question}`,()=>{
+ const qualified={kind:'preference',content,reportedBy:'parent',certainty:'reported',source:{ref:'source-123',version:2}};
+ const original=context({name:'Aiden',goals:'A longer general goal. '.repeat(11)},[savedInterest,qualified]);
+ const snapshot=liveSelectionBrief(original,'caller_first','selection',undefined,question);
+ assert.deepEqual(snapshot.record,qualified);assert.equal(snapshot.profile.name,'Aiden');
+ assert.ok(byteLength(snapshot)<=480);assert.deepEqual(original.openingBrief.records,[savedInterest,qualified]);
+});
+
+test('ambiguous requests, old topics, other scopes and oversized qualified records preserve prior behavior',()=>{
+ const record={content:'Uncertain about housing.',reportedBy:'student'};
+ const conflicting={content:'Housing plans may have changed.',reportedBy:'parent'};
+ const input=context({name:'Aiden'},[savedInterest,record,conflicting]);
+ for(const words of ['Can we talk about Aiden?', 'Can you help?', 'Aiden', '¿Qué hacemos ahora?', 'What about housing?', 'What about housing? Actually, what about a bus pass?']){
+  assert.deepEqual(liveSelectionBrief(input,'caller_first','selection',undefined,words).record,savedInterest);
+ }
+ const twoRecords=context({name:'Aiden'},[savedInterest,record]);
+ assert.deepEqual(liveSelectionBrief(twoRecords,'conditional_recap','selection',undefined,'What about housing?').record,savedInterest);
+ assert.equal(liveSelectionBrief({...twoRecords,scope:{confirmed:true,studentId:'different'}},'caller_first','selection',undefined,'What about housing?').record,undefined);
+ const longRecord={...record,content:'Housing options. '.repeat(40)+'Nothing has been confirmed.'};
+ assert.deepEqual(liveSelectionBrief(context({name:'Aiden'},[savedInterest,longRecord]),'caller_first','selection',undefined,'What about housing?').record,savedInterest);
+ assert.equal(selectionQuestion('Can we talk about Aiden?', ['Aiden']),'');
+ assert.equal(selectionQuestion('¿Podemos hablar de Aiden?', ['Aiden']),'');
+});
+
+test('a housing clue is not invented from a narrower money question or a non-financial total',()=>{
+ const housing={content:'Will rent off campus.',reportedBy:'student'};
+ const input=context({name:'Aiden'},[savedInterest,housing]);
+ for(const question of ['What would tuition alone cost him to attend Davis?', '¿Cuánta ayuda hay para estudiar en Davis?',
+  'How much would the bus cost to go to Davis?', 'How much does it cost to go to a campus visit?', 'What is his total score?']){
+  assert.deepEqual(liveSelectionBrief(input,'caller_first','selection',undefined,question).record,savedInterest);
+ }
+ const family={content:'May live with family.',reportedBy:'parent'};
+ assert.deepEqual(liveSelectionBrief(context({name:'Aiden'},[savedInterest,housing,family]),'caller_first','selection',undefined,'What would it cost to attend Davis?').record,savedInterest);
+});
+
+for(const [key,question] of [
+ ['entryTerm','When will he start college?'],
+ ['entryTerm','¿En qué semestre piensa empezar?'],
+ ['institutions','Which colleges is he considering?'],
+ ['institutions','¿Qué universidades está considerando?'],
+ ['school','Which school does he attend?'],
+ ['school','¿Cuál es su escuela actual?'],
+])test(`requested profile field fits before unrelated goals: ${question}`,()=>{
+ const input=context({name:'Aiden',goals:'A'.repeat(294),school:'Current Community College',entryTerm:'Fall 2027 is tentative',institutions:'Davis or Berkeley; undecided.'},[savedInterest]);
+ const before=liveSelectionBrief(input,'caller_first','selection');
+ const selected=liveSelectionBrief(input,'caller_first','selection',undefined,question);
+ assert.equal(selected.profile[key],input.openingBrief.profile[key]);assert.equal(selected.profile.name,'Aiden');
+ assert.equal(before.profile[key],undefined);
+ assert.ok(byteLength(selected)<=480);assert.ok(selectionQuestion(question,['Aiden']));
+ assert.deepEqual(liveSelectionBrief(input,'conditional_recap','selection',undefined,question).profile,before.profile);
+});
+
+test('oversized and ambiguous requested profile fields preserve the default packet',()=>{
+ const input=context({name:'Aiden',goals:'A'.repeat(294),entryTerm:'S'.repeat(430),institutions:'Davis or Berkeley; undecided.'},[]);
+ const ordinary=liveSelectionBrief(input,'caller_first','selection');
+ for(const question of ['What is his entry term?', 'What are his goals and his entry term?', 'Can you tell me more?']){
+  assert.deepEqual(liveSelectionBrief(input,'caller_first','selection',undefined,question),ordinary);
+ }
 });

@@ -176,6 +176,48 @@ function pendingSelection(f,language='en',liveContext){
 async function selectionQuiet(f,clock,text='Aiden'){
  f.receive({type:'session.input_transcript.delta',delta:text});await pause(0);clock.advance(1100);await pause(0);
 }
+for(const [language,choice,newSpeech,expected] of [
+ ['en','Aiden. Could we discuss his housing?','','housing'],
+ ['es','Aiden. ¿Podemos hablar de su alquiler?','','housing'],
+ ['en','Aiden. What would it cost him to go to Davis?','','housing'],
+ ['es','Aiden. ¿Cuánto le costaría ir a Davis?','','housing'],
+ ['en','Aiden. What would it cost him to go to Davis?','Mm-hmm.','housing'],
+ ['es','Aiden. ¿Cuánto le costaría ir a Davis?','Ajá.','housing'],
+ ['en','Aiden. What would it cost him to go to Davis?','Actually, when will he start college?','entryTerm'],
+ ['es','Aiden. ¿Cuánto le costaría ir a Davis?','Mejor, ¿en qué semestre piensa empezar?','entryTerm'],
+ ['en','Aiden. When will he start college?','','entryTerm'],
+ ['es','Aiden. ¿En qué semestre piensa empezar?','','entryTerm'],
+ ['en','Can we talk about Aiden?','','interest'],
+ ['es','¿Podemos hablar de Aiden?','','interest'],
+ ['en','Aiden','What about his housing?','housing'],
+ ['es','Aiden','¿Y su vivienda?','housing'],
+])test(`${language}: native selection passes the scoped fact into one quiet handoff (${choice} ${newSpeech})`,async()=>{
+ const clock=fakeClock(),f=fixture({...clock,autoAcknowledge:false});pendingSelection(f,language);
+ try{
+  f.receive({type:'session.input_transcript.delta',delta:choice});await pause(0);
+  f.backend('response.created','native');await pause(0);
+  f.backend('response.output_item.done','native',{item:{type:'function_call',name:'request_conversation_target',call_id:'select',arguments:'{"scope":"student:aiden"}'}});
+  f.backend('response.completed','native');await pause(0);
+  clock.advance(1100);await pause(0);
+  if(newSpeech){f.receive({type:'session.input_transcript.delta',delta:newSpeech});await pause(0);}
+  const profile=expected==='entryTerm'?{name:'Aiden',goals:'G'.repeat(322),entryTerm:'Fall 2027, still tentative.'}:{name:'Aiden'};
+  const liveContext={scope:{confirmed:true,studentId:'aiden'},openingBrief:{studentId:'aiden',profile,records:[
+   {kind:'interest',content:'I enjoy history.'},{kind:'housing',content:'Will rent off campus.',reportedBy:'student',certainty:'reported'}
+  ]}};
+  f.channel.send(JSON.stringify({type:'session.update',event_id:'config',session:{language,instructions:'Authorized context',tools:[],liveContext}}));
+  f.receive({type:'session.updated',client_event_id:'config'});await pause(0);
+  f.channel.send(JSON.stringify({type:'conversation.item.create',item:{type:'function_call_output',call_id:'select',output:JSON.stringify(voiceTargetResult(true,'Aiden'))}}));
+  const packets=f.sent.filter(e=>e.type==='session.thinking.append');assert.equal(packets.length,1);
+  const packet=JSON.parse(packets[0].content);
+  if(expected==='entryTerm'){assert.equal(packet.profile.entryTerm,profile.entryTerm);assert.equal(packet.profile.goals,undefined);}
+  else assert.equal(packet.record.kind,expected);
+  assert.equal(packet.mode,expected==='interest'?'conditional_recap':'caller_first');
+  assert.ok(!f.sent.some(e=>['session.commentary.append','session.instructions.append','response.create'].includes(e.type)));
+  const returned=JSON.parse(f.sent.find(e=>e.item?.call_id==='select').item.output);
+  assert.equal(returned.selectionDelivery.callerSpeechWhileLoading,newSpeech);
+  assert.deepEqual(returned.selectionContext,liveContext);
+ }finally{f.channel.close();}
+});
 for(const [language,choice,ack]of [['en','Aiden','Of course.'],['es','Hablemos de Aiden','Claro.']])test(`${language}: missed selection wakes the guarded backend once without changing speech`,async()=>{
  const clock=fakeClock(),f=fixture(clock);pendingSelection(f,language);
  await selectionQuiet(f,clock,choice);
@@ -657,7 +699,9 @@ for(const language of ['en','es'])test(`${language}: a short acknowledgment pres
   const observed=f.events.find(e=>e.type==='origen.research.speech_observed');
   assert.equal(observed.speechOutcome,'acknowledgment_overlap');assert.equal(observed.completedPortions,1);
   assert.equal(observed.playbackObserved,true);assert.equal(observed.overlapCount,1);assert.equal(observed.unfinishedPortion,false);
-  assert.deepEqual(f.events.find(e=>e.type==='session.input_transcript.delta'),native);
+  const {origenTurnId,...observedDelta}=f.events.find(e=>e.type==='session.input_transcript.delta');
+  assert.deepEqual(observedDelta,native);
+  assert.equal(origenTurnId,f.events.find(e=>e.type==='conversation.item.input_audio_transcription.completed').item_id);
   assert.ok(f.events.some(e=>e.deliveryStage==='evidence_overlap_observed'));
   clock.advance(10000);await pause(0);assert.equal(f.sent.filter(e=>e.type==='session.commentary.append').length,0);
   assert.ok(!f.sent.some(e=>['response.create','response.cancel','session.instructions.append'].includes(e.type)));
@@ -846,6 +890,20 @@ test('a failed source check never announces verified findings or asks to share t
  const prompt=f.sent.find(e=>e.type==='session.commentary.append').content;
  assert.match(prompt,/source check failed/);assert.match(prompt,/no verified findings/);assert.doesNotMatch(prompt,/source check is ready|explain the verified finding/);f.channel.close();
 });
+for(const [language,words] of [['en','Actually, I will rent.'],['es','En realidad voy a alquilar.']]){
+ test(language+': closing before the quiet timer preserves observed words without executing the unfinished turn',async()=>{
+  const clock=fakeClock(),f=fixture(clock);await pause(0);
+  try{
+   f.receive({type:'session.input_transcript.delta',delta:words});await pause(0);
+   const caption=f.events.find(e=>e.type==='session.input_transcript.delta');
+   const close=f.channel.prepareClose();await pause(0);clock.advance(2000);await pause(0);await close;
+   const cutoff=f.events.find(e=>e.liveBoundary==='call_ended');
+   assert.equal(cutoff.item_id,caption.origenTurnId);assert.equal(caption.delta,words);
+   assert.ok(!f.events.some(e=>e.type==='conversation.item.input_audio_transcription.completed'));
+   assert.ok(!f.sent.some(e=>e.type==='response.create'));
+  }finally{f.channel.close();}
+ });
+}
 for(const language of ['en','es'])test(`${language}: end call drains current audio before requesting a separate farewell`,async()=>{
  const clock=fakeClock();let idle=false;
  const f=fixture({...clock,isPlaybackIdle:()=>idle});let ready;
@@ -1117,6 +1175,28 @@ for(const language of ['en','es']){
  });
 }
 
+for(const [language,openingMode,openingLine] of [['en','ready','Hi. What’s on your mind today?'],['es','choose-target','Hola. ¿De quién te gustaría hablar hoy?']]){
+ test(`${language}: Live 1.1 sends one opening on readiness, even on a duplicate request`,async()=>{
+  const f=fixture();
+  try{
+   f.channel.configure({voiceProvider:'live',voiceSession:{model:'gpt-live-1.1',language,openingMode,openingLine}});
+   for(let i=0;i<2;i++)f.channel.send(JSON.stringify({type:'response.create',response:{metadata:{origen_user_turn:'same'}}}));
+   await pause(0);
+   assert.deepEqual(f.sent.map(e=>e.type),['session.instructions.append']);
+   assert.ok(f.sent[0].content.includes('<say>'+openingLine+'</say>'));
+  }finally{f.channel.close();}
+ });
+ for(const speaker of ['input','output'])test(`${language}: late opening yields to ${speaker} speech already in progress`,async()=>{
+  const f=fixture();
+  try{
+   f.channel.configure({voiceProvider:'live',voiceSession:{model:'gpt-live-1.1',language,openingMode,openingLine}});
+   await f.receive({type:'session.'+speaker+'_transcript.delta',delta:'Hello',start_ms:0,end_ms:300});
+   f.channel.send(JSON.stringify({type:'response.create'}));
+   assert.equal(f.sent.some(e=>e.type==='session.commentary.append'||e.type==='session.instructions.append'),false);
+  }finally{f.channel.close();}
+ });
+}
+
 function fixture(options={}){
  const {autoAcknowledge=true,...channelOptions}=options;
  const sent=[],events=[],consent=voiceProfileSaveConsent();
@@ -1129,6 +1209,35 @@ function fixture(options={}){
  const backend=(type,responseId,fields={})=>receive({type:'response.event',delegation_id:'d',event:{type,...(type==='response.created'?{response:{id:responseId}}:{response_id:responseId}),...fields}});
  return {sent,events,consent,channel,receive,backend,raw};
 }
+
+for(const [language,caller,assistant] of [
+ ['en',['No,',' I mean',' Davis.'],['I see,',' Davis,',' not Berkeley.']],
+ ['es',['No,',' me refiero',' a Davis.'],['Entiendo,',' Davis,',' no Berkeley.']],
+])test(`${language}: a burst of overlapping Live transcripts preserves both speakers' words and intervals`,async()=>{
+ const f=fixture();let releaseObserver;
+ const pending=new Promise(resolve=>{releaseObserver=resolve;});
+ try{
+  await pause(0);
+  f.channel.configure({voiceProvider:'live',voiceSession:{model:'gpt-live-1.1',language,tools:[]}});
+  const observe=f.channel.onmessage;
+  f.channel.onmessage=event=>{
+   observe(event);
+   const type=JSON.parse(event.data).type;
+   if(type==='input_audio_buffer.speech_started'||type==='response.created')return pending;
+  };
+  for(let i=0;i<caller.length;i++){
+   f.receive({type:'session.input_transcript.delta',delta:caller[i],start_ms:i*300,end_ms:(i+1)*300});
+   f.receive({type:'session.output_transcript.delta',delta:assistant[i],start_ms:i*300+100,end_ms:(i+1)*300+100});
+  }
+  f.backend('response.created','independent');
+  assert.ok(f.events.some(e=>e.type==='origen.backend.started'&&e.response_id==='independent'));
+  releaseObserver();await pause(0);await f.channel.flush();
+  assert.deepEqual(f.events.filter(e=>e.type==='conversation.item.input_audio_transcription.completed').map(e=>e.transcript),[caller.join('')]);
+  assert.deepEqual(f.events.filter(e=>e.type==='response.output_audio_transcript.done').map(e=>e.transcript),[assistant.join('')]);
+  assert.deepEqual(f.events.filter(e=>e.type==='response.output_audio_transcript.delta').map(e=>[e.delta,e.start_ms,e.end_ms]),
+   assistant.map((delta,i)=>[delta,i*300+100,(i+1)*300+100]));
+ }finally{releaseObserver();f.channel.close();}
+});
 test('Realtime remains an unchanged pass-through',()=>{const sent=[];const raw={send:value=>sent.push(value)};const dc=studentLiveChannel(raw);dc.send('{"type":"response.create"}');assert.deepEqual(sent,['{"type":"response.create"}']);});
 
 for(const [type,closeOn]of [['session.input_transcript.delta','input_audio_buffer.speech_started'],['session.output_transcript.delta','response.output_audio_transcript.delta']])test(`closing during ${type} cannot restart transcript timers`,async()=>{

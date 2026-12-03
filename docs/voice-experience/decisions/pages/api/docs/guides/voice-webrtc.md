@@ -30,19 +30,19 @@ The example uses Responses delegation with `gpt-5.6-terra` and hosted web search
 4. Have your server post JSON containing `session` and `transport: { type: "webrtc", sdp: ... }` to OpenAI.
 5. Apply the returned SDP answer as the remote description. Wait for `session.started` on the data channel before sending application commands.
 
-The HTTP request starts the session. **Do not send `session.start` on the data channel.** The `oai-events` string in the example is the data-channel label.
+The HTTP request starts the session. **Do not send `session.start` on the data channel.** The `oai-events` string in the example is the data-channel label. To wait for speech before starting inference, [configure standby](https://developers.openai.com/api/docs/guides/live-conversations#configure-standby).
 
-Creating a WebRTC session with `POST /v1/live/sessions` bills 15 seconds of voice duration during initialization. That amount is credited against duration charges once the session starts running; it is not an extra 15 seconds added to the running session. See [WebRTC initialization charges](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live#webrtc-initialization-charges) for cost accounting.
+With the default startup behavior, creating a WebRTC session with `POST /v1/live/sessions` bills 15 seconds of voice duration during initialization. That amount is credited against duration charges once the session starts running; it is not an extra 15 seconds added to the running session. See [WebRTC initialization charges](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live#webrtc-initialization-charges) for cost accounting.
 
 ### Create the application server
 
-Save the server example in a new directory and set `OPENAI_API_KEY` in its environment. For Node.js, use `server.mjs` and install `openai` and `express` with `npm install openai express`. For Python, install `openai`. This example binds to `127.0.0.1`, accepts session requests from `http://localhost:3000`, and serves `index.html` from the directory where you run it.
+Save the server example in a new directory and set `OPENAI_API_KEY` in its environment. For TypeScript, use Node.js 22.6 or later, save the example as `server.ts`, and run `npm install openai express` followed by `npm pkg set type=module`. For Python, install `openai`. This example binds to `127.0.0.1`, accepts session requests from `http://localhost:3000`, and serves `index.html` from the directory where you run it.
 
-For Go, save the example as `main.go`, initialize a module with `go mod init live-demo`, and install `github.com/openai/openai-go/v3@v3.85.1` with `go get`. Run `go run .` with Go 1.26 or later. For Java, use Java 17 or later, add the Maven dependency `com.openai:openai-java:4.95.0`, and run the `LiveConnectionWebrtcExample` class. For Ruby 3.3 or later, install `openai` 0.110.0 and `webrick` with `gem install openai -v 0.110.0` and `gem install webrick`, save the example as `server.rb`, and run `ruby server.rb`.
+For Go, save the example as `main.go`, initialize a module with `go mod init live-demo`, and install `github.com/openai/openai-go/v3@v3.85.1` with `go get`. Run `go run .` with Go 1.26 or later. For Java, add the Maven dependency `com.openai:openai-java:4.95.0` and run the `LiveConnectionWebrtcExample` class. For Ruby 3.3 or later, install `openai` 0.110.0 and `webrick` with `gem install openai -v 0.110.0` and `gem install webrick`, save the example as `server.rb`, and run `ruby server.rb`.
 
 Choose a server language below; each variant serves `index.html` and the same `/api/session` endpoint on port 3000. Use an SDK version with Live support. Run only one variant at a time.
 
-```javascript
+```typescript
 import express from "express";
 import OpenAI from "openai";
 import { readFile } from "node:fs/promises";
@@ -78,7 +78,7 @@ app.post("/api/session", async (request, response) => {
   try {
     const result = await client.live.create({
       session: {
-        model: "gpt-live-1",
+        model: "gpt-live-1.1",
         instructions:
           "Be concise. Delegate requests needing current information to the backend, which can search the web.",
         delegation: {
@@ -166,7 +166,7 @@ class SessionHandler(BaseHTTPRequestHandler):
             self.reply(400, b'{"error":"An SDP offer is required"}')
             return
         session: MediaSessionConfigParam = {
-            "model": "gpt-live-1",
+            "model": "gpt-live-1.1",
             "instructions": "Be concise. Delegate requests needing current information to the backend, which can search the web.",
             "delegation": {
                 "type": "responses",
@@ -251,7 +251,7 @@ func main() {
 		}
 		result, err := client.Live.New(r.Context(), live.LiveNewParams{
 			Session: live.MediaSessionConfigParam{
-				Model:        "gpt-live-1",
+				Model:        "gpt-live-1.1",
 				Instructions: openai.String("Be concise. Delegate requests needing current information to the backend, which can search the web."),
 				Delegation: live.MediaSessionConfigDelegationUnionParam{OfResponses: &live.MediaSessionConfigDelegationResponsesParam{Responses: live.ResponsesDelegationConfigParam{
 					Model:        "gpt-5.6-terra",
@@ -342,7 +342,7 @@ public final class LiveConnectionWebrtcExample {
                               LiveCreateParams.builder()
                                   .session(
                                       MediaSessionConfig.builder()
-                                          .model("gpt-live-1")
+                                          .model("gpt-live-1.1")
                                           .instructions(
                                               "Be concise. Delegate requests needing current information to the backend, which can search the web.")
                                           .responsesDelegation(
@@ -429,7 +429,7 @@ server.mount_proc "/" do |request, response|
     begin
       result = client.live.create(
         session: {
-          model: "gpt-live-1",
+          model: "gpt-live-1.1",
           instructions: "Be concise. Delegate requests needing current information to the backend, which can search the web.",
           delegation: {
             type: :responses,
@@ -480,15 +480,16 @@ Create `index.html` in the directory where you run the server:
   </head>
   <body>
     <script type="module">
-      // Paste the browser code below here.
+      // Paste the compiled contents of browser.js here.
     </script>
   </body>
 </html>
 ```
 
-Paste the following code inside the module script. It adds start and end controls, connects the microphone and output audio, and handles session events. `/api/session` is a route on your application server.
 
-```javascript
+Save the following TypeScript code as `browser.ts`. It adds start and end controls, connects the microphone and output audio, and handles session events. `/api/session` is a route on your application server.
+
+```typescript
 const start = document.createElement("button");
 start.textContent = "Start conversation";
 const stop = document.createElement("button");
@@ -500,13 +501,13 @@ audio.autoplay = true;
 audio.controls = true;
 document.body.append(start, stop, status, audio);
 
-let peer;
+let peer: RTCPeerConnection;
 
-let events;
+let events: RTCDataChannel | undefined;
 
-let microphone;
+let microphone: MediaStream;
 
-let closeTimeout;
+let closeTimeout: ReturnType<typeof setTimeout> | undefined;
 let ready = false;
 let finalized = false;
 
@@ -625,7 +626,15 @@ stop.addEventListener("click", () => {
 ```
 
 
-Run your chosen server (`node server.mjs` or `python server.py`), open `http://localhost:3000`, and select **Start conversation**. After the status changes to **Connected**, ask a question that needs current information to exercise hosted search. Use the audio controls if your browser blocks autoplay.
+Compile `browser.ts`, then replace the placeholder in the module script with the contents of the generated `browser.js` file:
+
+```bash
+npm install --save-dev esbuild
+npx esbuild browser.ts --format=esm --outfile=browser.js
+```
+
+
+Run your chosen server (`node --experimental-strip-types server.ts` or `python server.py`), open `http://localhost:3000`, and select **Start conversation**. After the status changes to **Connected**, ask a question that needs current information to exercise hosted search. Use the audio controls if your browser blocks autoplay.
 
 ### Read the session response
 
@@ -637,6 +646,7 @@ A successful request returns HTTP 201 with JSON containing the session ID and SD
   "transport": { "type": "webrtc", "sdp": "<SDP answer>" }
 }
 ```
+
 
 Read `result.session.id` and pass `result.transport.sdp` to `setRemoteDescription`. Treat the session ID as opaque and preserve it unchanged, including its prefix.
 
@@ -682,7 +692,7 @@ To create a realtime API session via the unified interface, you will need to bui
 
 Create a Realtime API session from your application server:
 
-```javascript
+```typescript
 import express from "express";
 
 const app = express();
@@ -729,6 +739,159 @@ app.post("/session", async (req, res) => {
 app.listen(3000);
 ```
 
+```python
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+import requests
+
+ORIGIN = "http://127.0.0.1:3000"
+SESSION = {
+    "type": "realtime",
+    "model": "gpt-realtime-2.1",
+    "audio": {"output": {"voice": "marin"}},
+}
+
+
+def signaling_query(path: str) -> dict[str, str]:
+    target = urlsplit(path)
+    if target.path != "/session" or target.scheme or target.netloc or target.fragment:
+        raise ValueError("Invalid signaling path")
+    if target.query:
+        raise ValueError("Unexpected query parameters")
+    return {}
+
+
+def main() -> None:
+    key = os.environ["OPENAI_API_KEY"]
+    if not key.strip():
+        raise ValueError("OPENAI_API_KEY must not be empty")
+
+    # This is an HTTP signaling example, not a browser media implementation.
+    # Authenticate application users before public deployment and derive their
+    # hashed safety IDs. Keep this credential server-side; use HTTPS publicly.
+    class SessionHandler(BaseHTTPRequestHandler):
+        def setup(self) -> None:
+            super().setup()
+            self.connection.settimeout(30)
+
+        def reply(
+            self,
+            status: int,
+            body: bytes,
+            content_type: str,
+            location: str | None = None,
+        ) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            if location:
+                self.send_header("Location", location)
+            if status == 405:
+                self.send_header("Allow", "POST")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            self.close_connection = True
+
+        def do_POST(self) -> None:
+            try:
+                path = urlsplit(self.path).path
+            except ValueError:
+                self.reply(
+                    400, b'{"error":"Invalid signaling request"}', "application/json"
+                )
+                return
+            if path != "/session":
+                self.reply(404, b'{"error":"Not found"}', "application/json")
+                return
+            if self.headers.get("Origin", ORIGIN) != ORIGIN:
+                self.reply(403, b'{"error":"Origin not allowed"}', "application/json")
+                return
+            if self.headers.get_content_type() not in ("application/sdp", "text/plain"):
+                self.reply(415, b'{"error":"Expected SDP"}', "application/json")
+                return
+            try:
+                query = signaling_query(self.path)
+                lengths = self.headers.get_all("Content-Length", [])
+                if len(lengths) != 1 or self.headers.get("Transfer-Encoding"):
+                    raise ValueError("A single Content-Length is required")
+                length = int(lengths[0])
+                if not 0 < length <= 1024 * 1024:
+                    raise ValueError("Invalid SDP length")
+                self.connection.settimeout(30)
+                offer = self.rfile.read(length)
+                if (
+                    len(offer) != length
+                    or offer.decode("utf-8").splitlines()[0] != "v=0"
+                ):
+                    raise ValueError("Invalid SDP offer")
+            except (ValueError, OSError):
+                self.reply(
+                    400, b'{"error":"Invalid signaling request"}', "application/json"
+                )
+                return
+            try:
+                # requests generates multipart boundaries; SDP bytes remain intact.
+                with requests.post(
+                    "https://api.openai.com/v1/realtime/calls",
+                    params=query,
+                    headers={
+                        "Authorization": f"Bearer {key}",
+                        "OpenAI-Safety-Identifier": "hashed-user-id",
+                        "Accept": "application/sdp",
+                    },
+                    files={
+                        "sdp": (None, offer, "application/sdp"),
+                        "session": (None, json.dumps(SESSION), "application/json"),
+                    },
+                    timeout=(10, 60),
+                    allow_redirects=False,
+                ) as upstream:
+                    status = upstream.status_code
+                    body = upstream.content
+                    content_type = (
+                        "application/sdp"
+                        if 200 <= status < 300
+                        else upstream.headers.get("Content-Type", "text/plain")
+                    )
+                    location = upstream.headers.get("Location")
+            except requests.RequestException:
+                self.reply(
+                    502, b'{"error":"Failed to create session"}', "application/json"
+                )
+                return
+            self.reply(status, body, content_type, location)
+
+        def method_not_allowed(self) -> None:
+            self.reply(405, b'{"error":"Method not allowed"}', "application/json")
+
+        do_GET = method_not_allowed
+        do_PUT = method_not_allowed
+        do_PATCH = method_not_allowed
+        do_DELETE = method_not_allowed
+        do_HEAD = method_not_allowed
+        do_OPTIONS = method_not_allowed
+
+        def log_message(self, format: str, *args: object) -> None:
+            return  # Do not log signaling bodies or upstream errors.
+
+    with ThreadingHTTPServer(("127.0.0.1", 3000), SessionHandler) as server:
+        server.daemon_threads = False
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            return  # Close the listening socket and wait for handler threads.
+
+
+if __name__ == "__main__":
+    main()
+```
+
 ```go
 func handler(client openai.Client) http.Handler {
 	mux := http.NewServeMux()
@@ -770,18 +933,145 @@ func handler(client openai.Client) http.Handler {
 }
 ```
 
+```java
+import com.openai.client.okhttp.OpenAIOkHttpClient;
+import com.openai.models.realtime.*;
+import com.openai.models.realtime.calls.CallCreateParams;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+
+var client = OpenAIOkHttpClient.fromEnv();
+
+// Authenticate your application's users before exposing this server publicly.
+var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 3000), 0);
+server.createContext(
+    "/session",
+    exchange -> {
+      int status = 200;
+      byte[] body;
+      exchange.getResponseHeaders().set("Content-Type", "application/sdp");
+      try {
+        if (!exchange.getRequestMethod().equals("POST")) {
+          status = 405;
+          body = "Method not allowed".getBytes(StandardCharsets.UTF_8);
+        } else {
+          byte[] offer = exchange.getRequestBody().readNBytes(1024 * 1024 + 1);
+          if (offer.length > 1024 * 1024)
+            throw new IllegalArgumentException("SDP offer is too large");
+          try (var response =
+              client
+                  .realtime()
+                  .calls()
+                  .withRawResponse()
+                  .create(
+                      CallCreateParams.builder()
+                          .sdp(new String(offer, StandardCharsets.UTF_8))
+                          .session(
+                              RealtimeSessionCreateRequest.builder()
+                                  .model("gpt-realtime-2.1")
+                                  .audio(
+                                      RealtimeAudioConfig.builder()
+                                          .output(
+                                              RealtimeAudioConfigOutput.builder()
+                                                  .voice("marin")
+                                                  .build())
+                                          .build())
+                                  .build())
+                          .putAdditionalHeader("OpenAI-Safety-Identifier", "hashed-user-id")
+                          .build())) {
+            status = response.statusCode();
+            body = response.body().readAllBytes();
+            response.headers().values("Location").stream()
+                .findFirst()
+                .ifPresent(location -> exchange.getResponseHeaders().set("Location", location));
+          }
+        }
+      } catch (IllegalArgumentException error) {
+        status = 400;
+        body = "Invalid SDP offer".getBytes(StandardCharsets.UTF_8);
+      } catch (RuntimeException error) {
+        status = 502;
+        body = "Could not create session".getBytes(StandardCharsets.UTF_8);
+      }
+      if (status >= 400) exchange.getResponseHeaders().set("Content-Type", "text/plain");
+      exchange.sendResponseHeaders(status, body.length);
+      try (var output = exchange.getResponseBody()) {
+        output.write(body);
+      } finally {
+        exchange.close();
+      }
+    });
+Runtime.getRuntime()
+    .addShutdownHook(
+        new Thread(
+            () -> {
+              server.stop(0);
+              client.close();
+            }));
+server.start();
+```
+
+```ruby
+require "openai"
+require "webrick"
+require "json"
+require "uri"
+
+client = OpenAI::Client.new(max_retries: 0)
+server = WEBrick::HTTPServer.new(
+  BindAddress: "127.0.0.1", Port: Integer(ENV.fetch("PORT", "3000")),
+  Logger: WEBrick::Log.new($stderr), AccessLog: []
+)
+server.mount_proc("/session") do |request, response|
+  unless request.request_method == "POST" && request.path == "/session"
+    response.status = 405
+    next
+  end
+  begin
+    options = { extra_headers: { "OpenAI-Safety-Identifier" => "hashed-user-id" } }
+    upstream = client.realtime.calls.create(
+      sdp: request.body.to_s,
+      session: {
+        type: :realtime,
+        model: "gpt-realtime-2.1",
+        audio: { output: { voice: :marin } }
+      },
+      request_options: options
+    )
+    response.status = upstream.status
+    response["Content-Type"] = "application/sdp"
+    # Resolve against the API origin before WEBrick normalizes Location headers.
+    location = upstream.headers["location"]
+    response["Location"] = URI.join(client.base_url.to_s, location).to_s if location
+    response.body = upstream.body.to_a.join
+  rescue OpenAI::Errors::APIError => error
+    response.status = error.status || 502
+    response["Content-Type"] = "application/json"
+    response.body = JSON.generate(error.body)
+  rescue
+    response.status = 500
+    response["Content-Type"] = "application/json"
+    response.body = JSON.generate(error: "Failed to create session")
+  end
+end
+trap("INT") { server.shutdown }
+trap("TERM") { server.shutdown }
+server.start
+```
+
 
 If your application assigns a [safety identifier](https://developers.openai.com/api/docs/guides/safety-best-practices#implement-safety-identifiers)
 for each end user, include it as the `OpenAI-Safety-Identifier` header in this
 server-side request. Use a stable, privacy-preserving value, such as a hashed
-internal user ID. The header should be set by your trusted backend, not by the
-browser.
+internal user ID. Keep the identifier to 128 characters or fewer. The header
+should be set by your trusted backend, not by the browser.
 
 #### Connecting to the server
 
 In the browser, you can use standard WebRTC APIs to connect to the Realtime API via your application server. The client sends its SDP data to your server in a `POST` request.
 
-```javascript
+```typescript
 // Create a peer connection
 const pc = new RTCPeerConnection();
 
@@ -835,7 +1125,7 @@ To create an ephemeral token to use on the client-side, you will need to build a
 
 Create an ephemeral API key from your application server using the REST API:
 
-```javascript
+```typescript
 import express from "express";
 
 const app = express();
@@ -881,6 +1171,105 @@ app.get("/token", async (req, res) => {
 app.listen(3000);
 ```
 
+```python
+import json
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from openai import APIError, OpenAI
+
+MODEL = "gpt-realtime-2.1"
+ORIGIN = "http://127.0.0.1:3000"
+
+
+def validate_credential(payload: dict) -> None:
+    session = payload.get("session", {})
+    if (
+        not isinstance(payload.get("value"), str)
+        or not payload["value"].strip()
+        or not isinstance(payload.get("expires_at"), int)
+        or payload["expires_at"] <= time.time()
+        or session.get("type") != "realtime"
+        or session.get("model") != MODEL
+        or session.get("audio", {}).get("output", {}).get("voice") != "marin"
+    ):
+        raise ValueError("Invalid Realtime client credential")
+
+
+def main() -> None:
+    # Local demonstration only. Before public deployment, authenticate the
+    # requesting application user and derive their stable hashed safety ID.
+    # Keep OPENAI_API_KEY on the server and serve the browser from ORIGIN.
+    with OpenAI(timeout=30.0, max_retries=0) as client:
+
+        class TokenHandler(BaseHTTPRequestHandler):
+            def setup(self) -> None:
+                super().setup()
+                self.connection.settimeout(30)
+
+            def reply(self, status: int, payload: dict) -> None:
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                if status == 405:
+                    self.send_header("Allow", "GET")
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+                self.close_connection = True
+
+            def do_GET(self) -> None:
+                if self.path != "/token":
+                    self.reply(404, {"error": "Not found"})
+                    return
+                if self.headers.get("Origin", ORIGIN) != ORIGIN:
+                    self.reply(403, {"error": "Origin not allowed"})
+                    return
+                try:
+                    secret = client.realtime.client_secrets.create(
+                        session={
+                            "type": "realtime",
+                            "model": MODEL,
+                            "audio": {"output": {"voice": "marin"}},
+                        },
+                        extra_headers={"OpenAI-Safety-Identifier": "hashed-user-id"},
+                    )
+                    payload = secret.model_dump(mode="json", exclude_unset=True)
+                    validate_credential(payload)
+                except (APIError, ValueError, TypeError, AttributeError):
+                    self.reply(502, {"error": "Could not create client credential"})
+                    return
+                self.reply(200, payload)
+
+            def method_not_allowed(self) -> None:
+                self.reply(405, {"error": "Method not allowed"})
+
+            do_POST = method_not_allowed
+            do_PUT = method_not_allowed
+            do_PATCH = method_not_allowed
+            do_DELETE = method_not_allowed
+            do_HEAD = method_not_allowed
+            do_OPTIONS = method_not_allowed
+
+            def log_message(self, format: str, *args: object) -> None:
+                # Avoid logging URLs, credentials, or upstream error details.
+                return
+
+        with ThreadingHTTPServer(("127.0.0.1", 3000), TokenHandler) as server:
+            server.daemon_threads = False
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                return  # The context managers close the listener and SDK client.
+
+
+if __name__ == "__main__":
+    main()
+```
+
 ```go
 func handler(client openai.Client) http.Handler {
 	mux := http.NewServeMux()
@@ -913,19 +1302,284 @@ func handler(client openai.Client) http.Handler {
 }
 ```
 
+```java
+import com.openai.client.okhttp.OpenAIOkHttpClient;
+import com.openai.core.ObjectMappers;
+import com.openai.models.realtime.*;
+import com.openai.models.realtime.clientsecrets.ClientSecretCreateParams;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+
+
+
+var client = OpenAIOkHttpClient.fromEnv();
+// Authenticate your application's users before exposing this server publicly.
+var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 3000), 0);
+server.createContext(
+    "/token",
+    exchange -> {
+      int status = 200;
+      byte[] body;
+      try {
+        if (!exchange.getRequestMethod().equals("GET")) {
+          status = 405;
+          body = "{\"error\":\"Method not allowed\"}".getBytes(StandardCharsets.UTF_8);
+        } else {
+          var secret =
+              client
+                  .realtime()
+                  .clientSecrets()
+                  .create(
+                      ClientSecretCreateParams.builder()
+                          .putAdditionalHeader("OpenAI-Safety-Identifier", "hashed-user-id")
+                          .session(
+                              RealtimeSessionCreateRequest.builder()
+                                  .model("gpt-realtime-2.1")
+                                  .audio(
+                                      RealtimeAudioConfig.builder()
+                                          .output(
+                                              RealtimeAudioConfigOutput.builder()
+                                                  .voice("marin")
+                                                  .build())
+                                          .build())
+                                  .build())
+                          .build());
+          body = ObjectMappers.jsonMapper().writeValueAsBytes(secret);
+        }
+      } catch (RuntimeException error) {
+        status = 502;
+        body =
+            "{\"error\":\"Could not create client credential\"}"
+                .getBytes(StandardCharsets.UTF_8);
+      }
+      exchange.getResponseHeaders().set("Content-Type", "application/json");
+      exchange.getResponseHeaders().set("Cache-Control", "no-store");
+      exchange.sendResponseHeaders(status, body.length);
+      try (var output = exchange.getResponseBody()) {
+        output.write(body);
+      } finally {
+        exchange.close();
+      }
+    });
+Runtime.getRuntime()
+    .addShutdownHook(
+        new Thread(
+            () -> {
+              server.stop(0);
+              client.close();
+            }));
+server.start();
+```
+
+```csharp
+using System;
+using System.ClientModel;
+using System.ClientModel.Primitives;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using OpenAI.Realtime;
+#pragma warning disable OPENAI002
+
+const string Model = "gpt-realtime-2.1";
+const string Origin = "http://127.0.0.1:3000";
+
+string key = Environment.GetEnvironmentVariable("OPENAI_API_KEY")
+    ?? throw new InvalidOperationException("Set OPENAI_API_KEY on the server.");
+// Local demonstration: authenticate users before public deployment,
+// derive their hashed safety IDs, and use HTTPS. Keep this key private.
+using HttpClient http = new();
+http.DefaultRequestHeaders.Add("OpenAI-Safety-Identifier", "hashed-user-id");
+RealtimeClient client = new(new ApiKeyCredential(key), new RealtimeClientOptions
+{
+    Transport = new HttpClientPipelineTransport(http)
+});
+using HttpListener listener = new();
+listener.Prefixes.Add(Origin + "/");
+using CancellationTokenSource shutdown = new();
+ConsoleCancelEventHandler cancel = (_, e) =>
+{
+    e.Cancel = true;
+    shutdown.Cancel();
+};
+Console.CancelKeyPress += cancel;
+try
+{
+    listener.Start();
+    while (!shutdown.IsCancellationRequested)
+    {
+        HttpListenerContext context = await listener.GetContextAsync().WaitAsync(shutdown.Token);
+        try
+        {
+            context.Response.ContentType = "application/json";
+            context.Response.Headers["Cache-Control"] = "no-store";
+            string body;
+            if (context.Request.Url?.AbsolutePath != "/token"
+                || !string.IsNullOrEmpty(context.Request.Url?.Query))
+            {
+                context.Response.StatusCode = 404;
+                body = "{\"error\":\"Not found\"}";
+            }
+            else if (context.Request.HttpMethod != "GET")
+            {
+                context.Response.StatusCode = 405;
+                context.Response.Headers["Allow"] = "GET";
+                body = "{\"error\":\"Method not allowed\"}";
+            }
+            else if (context.Request.Headers["Origin"] is string origin && origin != Origin)
+            {
+                context.Response.StatusCode = 403;
+                body = "{\"error\":\"Origin not allowed\"}";
+            }
+            else
+            {
+                try
+                {
+                    using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                    ClientResult<CreateClientSecretResult> result = await client.CreateRealtimeClientSecretAsync(
+                        new CreateClientSecretOptions
+                        {
+                            SessionOptions = new RealtimeConversationSessionOptions
+                            {
+                                Model = Model,
+                                AudioOptions = new RealtimeConversationSessionAudioOptions
+                                {
+                                    OutputAudioOptions = new RealtimeConversationSessionOutputAudioOptions
+                                    {
+                                        Voice = RealtimeVoice.Marin
+                                    }
+                                }
+                            }
+                        }, timeout.Token);
+                    body = result.GetRawResponse().Content.ToString();
+                    ValidateCredential(body);
+                    context.Response.StatusCode = 200;
+                }
+                catch (Exception error) when (error is ClientResultException
+                    or OperationCanceledException or InvalidOperationException or JsonException)
+                {
+                    context.Response.StatusCode = 502;
+                    body = "{\"error\":\"Could not create client credential\"}";
+                }
+            }
+            byte[] bytes = Encoding.UTF8.GetBytes(body);
+            context.Response.ContentLength64 = bytes.Length;
+            if (context.Request.HttpMethod != "HEAD")
+                await context.Response.OutputStream.WriteAsync(bytes, shutdown.Token);
+        }
+        catch (Exception error) when (error is HttpListenerException or System.IO.IOException)
+        {
+            // The caller disconnected; never log the credential body.
+            Console.Error.WriteLine("Token client disconnected.");
+        }
+        finally
+        {
+            context.Response.Close();
+        }
+    }
+}
+catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
+{
+    // Ctrl+C cancels the listener wait or the current response write.
+}
+finally
+{
+    listener.Stop();
+    Console.CancelKeyPress -= cancel;
+}
+
+static void ValidateCredential(string json)
+{
+    using JsonDocument document = JsonDocument.Parse(json);
+    JsonElement root = document.RootElement;
+    if (!root.TryGetProperty("value", out JsonElement value)
+        || value.ValueKind != JsonValueKind.String
+        || string.IsNullOrWhiteSpace(value.GetString())
+        || !root.TryGetProperty("expires_at", out JsonElement expiry)
+        || !expiry.TryGetInt64(out long expiresAt)
+        || expiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+        || !root.TryGetProperty("session", out JsonElement session)
+        || !session.TryGetProperty("type", out JsonElement type)
+        || type.GetString() != "realtime"
+        || !session.TryGetProperty("model", out JsonElement model)
+        || model.GetString() != Model
+        || !session.TryGetProperty("audio", out JsonElement audio)
+        || !audio.TryGetProperty("output", out JsonElement output)
+        || !output.TryGetProperty("voice", out JsonElement voice)
+        || voice.GetString() != "marin")
+    {
+        throw new InvalidOperationException("Invalid Realtime client credential.");
+    }
+}
+
+#pragma warning restore OPENAI002
+```
+
+```ruby
+require "openai"
+require "webrick"
+require "json"
+require "uri"
+
+client = OpenAI::Client.new(max_retries: 0)
+server = WEBrick::HTTPServer.new(
+  BindAddress: "127.0.0.1", Port: Integer(ENV.fetch("PORT", "3000")),
+  Logger: WEBrick::Log.new($stderr), AccessLog: []
+)
+server.mount_proc("/token") do |request, response|
+  response["Cache-Control"] = "no-store"
+  response["Content-Type"] = "application/json"
+  unless request.request_method == "GET" && request.path == "/token"
+    response.status = 405
+    next
+  end
+  begin
+    token = client.realtime.client_secrets.create(
+      session: {
+        type: :realtime,
+        model: "gpt-realtime-2.1",
+        audio: { output: { voice: :marin } }
+      },
+      request_options: {
+        include_raw_body: true,
+        extra_headers: { "OpenAI-Safety-Identifier" => "hashed-user-id" }
+      }
+    )
+    upstream = token.last_response or raise "Missing token response metadata"
+    response.status = upstream.status
+    response.body = upstream.body or raise "Missing token response body"
+  rescue OpenAI::Errors::APIError => error
+    response.status = error.status || 502
+    response.body = JSON.generate(error.body)
+  rescue
+    response.status = 500
+    response.body = JSON.generate(error: "Failed to generate token")
+  end
+end
+trap("INT") { server.shutdown }
+trap("TERM") { server.shutdown }
+server.start
+```
+
 
 You can create a server endpoint like this one on any platform that can send and receive HTTP requests. Just ensure that **you only use standard OpenAI API keys on the server, not in the browser.**
 
 When using ephemeral tokens, set `OpenAI-Safety-Identifier` on the server-side
-request that creates the client secret. The Realtime API binds the identifier to
-the resulting ephemeral token, so the browser does not need to send the safety
-identifier when it later connects with that token.
+request that creates the client secret. Keep the identifier to 128 characters or
+fewer. The Realtime API binds the identifier to the resulting ephemeral token,
+so the browser does not need to send the safety identifier when it later
+connects with that token.
 
 #### Connecting to the server
 
 In the browser, you can use standard WebRTC APIs to connect to the Realtime API with an ephemeral token. The client first fetches a token from your server endpoint, and then sends its SDP data (with the ephemeral token) to the Realtime API in a `POST` request.
 
-```javascript
+```typescript
 // Get a session token for OpenAI Realtime API
 const tokenResponse = await fetch("/token");
 const data = await tokenResponse.json();
@@ -983,7 +1637,7 @@ When connecting to a Realtime model via WebRTC, you don't have to handle audio e
 
 To send and receive other client and server events, you can use the WebRTC peer connection's [data channel](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Using_data_channels).
 
-```javascript
+```typescript
 // Reuse dc from the preceding browser connection example.
 
 // Listen for server events
@@ -1019,8 +1673,6 @@ if (dc.readyState === "open") {
 
 To learn more about managing Realtime conversations, refer to the [Realtime conversations guide](https://developers.openai.com/api/docs/guides/realtime-conversations).
 
-[Realtime Console
+[Realtime Console](https://github.com/openai/openai-realtime-console/)
 
-
-
-      Check out the WebRTC Realtime API in this light weight example app.](https://github.com/openai/openai-realtime-console/)
+Check out the WebRTC Realtime API in this light weight example app.

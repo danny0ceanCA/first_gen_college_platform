@@ -4,6 +4,20 @@ import {liveMeasurements,responseMeasurement} from './live-measurements.mjs';
 import {diagnosticRecord} from './observability/event-schema.mjs';
 import {liveMeasurementReport} from '../scripts/live-measurement-report.mjs';
 import {enumFields} from './observability/event-catalog.mjs';
+import {approvedModel} from './observability/dependencies.mjs';
+test('Live versions remain distinguishable in initial and subsequent diagnostics',()=>{
+ const fingerprints=new Set();
+ for(const model of ['gpt-live-1','gpt-live-1.1']){
+  const events=[],measurements=liveMeasurements({config:{model,language:'es'},log:event=>events.push(diagnosticRecord(event))});
+  measurements.start();
+  measurements.application({type:'session.updated',session:{language:'es'}});
+  assert.equal(events[0].configurationHash,events[1].configurationHash);
+  fingerprints.add(events[0].configurationHash);
+  assert.equal(approvedModel(model),model);
+  assert.ok(enumFields.model.includes(model));
+ }
+ assert.equal(fingerprints.size,2);
+});
 test('native-to-dispatch correlation works without response_id and never records content',()=>{
  let time=0;const records=[];const m=liveMeasurements({now:()=>time,log:e=>records.push(diagnosticRecord(e)),config:{language:'en',instructions:'PRIVATE',tools:[]}});
  m.start();m.native({type:'response.event',delegation_id:'PRIVATE-d',event:{type:'response.created',response:{id:'PRIVATE-r'}}});

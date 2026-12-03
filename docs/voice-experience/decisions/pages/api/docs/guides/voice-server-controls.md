@@ -33,6 +33,12 @@ If your backend streams audio over the primary [WebSocket connection](https://de
 
 Use the session ID unchanged, including its prefix, and verify that your application has authorized access to that session.
 
+### Replay on attachment
+
+Each time you attach, the sideband first replays events from the preceding 3 seconds, then continues with new events. This window applies to conversation events, call-progress events, and reflected input and output audio. Events older than 3 seconds are not replayed, so attach promptly and keep any earlier history your application needs.
+
+Replayed events retain their original `event_id` when present. Deduplicate those events by `event_id`, especially after reconnecting, to avoid repeating tool execution or other actions. Reflected audio events do not have an `event_id`; see [Receive reflected audio](#receive-reflected-audio) for their timing fields.
+
 ### Observe events and send commands
 
 | Task                         | Events or commands                                                                                                                                                     |
@@ -50,7 +56,7 @@ For browser sessions, keep microphone input and speaker output on the negotiated
 
 ### Receive reflected audio
 
-A sideband also receives copies of subsequent input and output audio while the primary connection carries the live media:
+A sideband receives copies of input and output audio, including audio in the replay window, while the primary connection carries the live media:
 
 | Event                        | Audio field | Timing                                                                       |
 | ---------------------------- | ----------- | ---------------------------------------------------------------------------- |
@@ -93,8 +99,10 @@ See [Transcript deltas](https://developers.openai.com/api/docs/guides/live-conve
 
 Use `session.instructions.append` for guardrail steering. It can interrupt speech in progress and apply a new instruction. For example, after your application blocks a request, send:
 
-```javascript
-export function sendUpdate(connection) {
+```typescript
+import type { ClientEvent } from "openai/resources/live/live";
+
+export function sendUpdate(connection: { send: (event: ClientEvent) => void }) {
   connection.send({
     type: "session.instructions.append",
     event_id: "guardrail_block_17",
@@ -236,7 +244,7 @@ A sideband connection means there are two active connections to the same Realtim
 
 1. When [establishing a peer connection](https://developers.openai.com/api/docs/guides/voice-webrtc?api=realtime) you fetch and receive an SDP response from the Realtime API to configure the connection. If you used the sample code from the WebRTC guide, that looks something like this:
 
-```javascript
+```typescript
 const baseUrl = "https://api.openai.com/v1/realtime/calls";
 const sdpResponse = await fetch(baseUrl, {
   method: "POST",
@@ -251,7 +259,7 @@ const sdpResponse = await fetch(baseUrl, {
 
 2. The fetch response will contain a `Location` header that has a unique call ID that can be used on the server to establish a WebSocket connection to that same Realtime session.
 
-```javascript
+```typescript
 // Location: /v1/realtime/calls/rtc_123456
 const location = sdpResponse.headers.get("Location");
 const callId = location?.split("/").pop();
@@ -262,7 +270,7 @@ console.log(callId);
 3. On a server, you can then [listen for events and configure the session](https://developers.openai.com/api/docs/guides/realtime-conversations) just as you would from a typical Realtime API WebSocket connection, using that call ID with the URL
    `wss://api.openai.com/v1/realtime?call_id=rtc_xxxxx`, as shown below:
 
-```javascript
+```typescript
 import WebSocket from "ws";
 const callId = "rtc_u1_9c6574da8b8a41a18da9308f4ad974ce";
 
@@ -296,7 +304,143 @@ ws.on("message", function incoming(message) {
 ```
 
 
-In Go, pass the call ID to your server-side session update function:
+Pass the call ID to your server-side session update function:
+
+
+
+
+Install `openai` and the `ws` WebSocket package with `npm install openai ws`. Set `OPENAI_API_KEY` for the project that owns the active call. Save the [complete TypeScript program](https://developers.openai.com/api/docs/samples/typescript/realtime/connect-sideband-websocket.ts), then run `node --experimental-strip-types connect-sideband-websocket.ts <call-id>` to update that call's instructions.
+
+
+
+
+```typescript
+import OpenAI from "openai";
+import { OpenAIRealtimeWS } from "openai/realtime/ws";
+import type {
+  RealtimeServerEvent,
+  RealtimeClientEvent,
+} from "openai/resources/realtime/realtime";
+
+function waitForEvent(
+  connection: OpenAIRealtimeWS,
+  type: string
+): Promise<RealtimeServerEvent> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => finish(new Error(`Timed out waiting for ${type}`)),
+      120000
+    );
+    function finish(error?: Error, event?: RealtimeServerEvent) {
+      clearTimeout(timer);
+      connection.off("event", onEvent);
+      connection.off("error", onError);
+      connection.socket.off("close", onClose);
+      if (error) reject(error);
+      else resolve(event!);
+    }
+    const onEvent = (event: RealtimeServerEvent) => {
+      if (event.type === type) finish(undefined, event);
+    };
+    const onError = (error: Error) => finish(error);
+    const onClose = () => finish(new Error(`Connection closed before ${type}`));
+    connection.on("event", onEvent);
+    connection.on("error", onError);
+    connection.socket.on("close", onClose);
+  });
+}
+
+// callID comes from the existing call's Location header or SIP webhook.
+async function updateSession(callID: string): Promise<void> {
+  const connection = new OpenAIRealtimeWS({ callID }, new OpenAI());
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => finish(new Error("Sideband connection timed out")),
+        30000
+      );
+      const onOpen = () => finish();
+      const onError = (error: Error) => finish(error);
+      const onClose = () => finish(new Error("Sideband closed before opening"));
+      function finish(error?: Error) {
+        clearTimeout(timer);
+        connection.socket.off("open", onOpen);
+        connection.off("error", onError);
+        connection.socket.off("close", onClose);
+        if (error) reject(error);
+        else resolve();
+      }
+      connection.socket.once("open", onOpen);
+      connection.once("error", onError);
+      connection.socket.once("close", onClose);
+    });
+    const updated = waitForEvent(connection, "session.updated");
+    connection.send({
+      type: "session.update",
+      session: { type: "realtime", instructions: "Be extra nice today!" },
+    });
+    const event = await updated;
+    if (
+      event.type !== "session.updated" ||
+      event.session.type !== "realtime" ||
+      event.session.instructions !== "Be extra nice today!"
+    )
+      throw new Error("Session update was not applied");
+    console.log("session.updated");
+  } finally {
+    connection.close();
+  }
+}
+```
+
+```python
+import argparse
+import asyncio
+
+from openai import AsyncOpenAI
+
+
+async def update_session(call_id: str) -> None:
+    # Ownership must be established by the application that created the call.
+    # An arbitrary caller-supplied ID is not evidence of ownership.
+    if not call_id or any(c.isspace() or c in "/?#" for c in call_id):
+        raise ValueError("Supply the ID of your application's existing active call")
+
+    async with AsyncOpenAI() as client:
+        # call_id attaches to the existing call without selecting a new model.
+        async with client.realtime.connect(
+            call_id=call_id, max_retries=0
+        ) as connection:
+            async with asyncio.timeout(120):
+                session_id = None
+                await connection.session.update(
+                    session={
+                        "type": "realtime",
+                        "instructions": "Be extra nice today!",
+                    }
+                )
+                while True:
+                    event = await connection.recv()
+                    if event.type == "error":
+                        raise RuntimeError(f"Realtime API error: {event.error}")
+                    if event.type == "session.created":
+                        if event.session.type != "realtime" or not event.session.id:
+                            raise RuntimeError("Expected the attached call's session")
+                        session_id = event.session.id
+                    if event.type == "session.updated":
+                        if (
+                            event.session.type != "realtime"
+                            or not event.session.id
+                            or (
+                                session_id is not None
+                                and event.session.id != session_id
+                            )
+                            or event.session.instructions != "Be extra nice today!"
+                        ):
+                            raise RuntimeError("Session update was not applied")
+                        print("session.updated")
+                        return
+```
 
 ```go
 func updateSession(ctx context.Context, client openai.Client, callID string) error {
@@ -327,6 +471,81 @@ func updateSession(ctx context.Context, client openai.Client, callID string) err
 		}
 	}
 }
+```
+
+```java
+import com.openai.client.okhttp.OkHttpClient;
+import com.openai.core.ClientOptions;
+import com.openai.helpers.RealtimeConnection;
+import com.openai.helpers.RealtimeWebSocketOptions;
+import com.openai.models.realtime.*;
+import java.util.concurrent.TimeUnit;
+
+var http = OkHttpClient.builder().build();
+var options = ClientOptions.builder().fromEnv().httpClient(http).build();
+
+// Obtain callId from the existing call's Location header or SIP webhook.
+try (http;
+    var connection =
+        RealtimeConnection.connect(
+            options, RealtimeWebSocketOptions.builder().callId(callId).build())) {
+  connection.send(
+      RealtimeClientEvent.ofSessionUpdate(
+          SessionUpdateEvent.builder()
+              .session(
+                  RealtimeSessionCreateRequest.builder()
+                      .instructions("Be extra nice today!")
+                      .build())
+              .build()));
+  long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+  while (true) {
+    var event =
+        connection
+            .receiveAsync()
+            .get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+    if (event.error().isPresent())
+      throw new IllegalStateException(event.error().orElseThrow().toString());
+    if (event.sessionUpdated().isPresent()) {
+      var session =
+          event.sessionUpdated().orElseThrow().session().realtimeSessionCreateRequest();
+      if (session.isEmpty()
+          || !session
+              .orElseThrow()
+              .instructions()
+              .filter("Be extra nice today!"::equals)
+              .isPresent()) throw new IllegalStateException("Session update was not applied");
+      System.out.println("session.updated");
+      break;
+    }
+  }
+} finally {
+  options.close();
+}
+```
+
+```ruby
+require "openai"
+
+# Use the call ID from the WebRTC creation Location header or SIP webhook.
+call_id = ENV.fetch("OPENAI_CALL_ID")
+client = OpenAI::Client.new
+client.realtime.connect_to_call(call_id: call_id) do |connection|
+  connection.session.update(type: :realtime, instructions: "Be extra nice today!")
+  updated = connection.find do |event|
+    raise event.error.message if event.is_a?(OpenAI::Realtime::RealtimeErrorEvent)
+
+    if event.is_a?(OpenAI::Realtime::SessionUpdatedEvent)
+      session = event.session
+      raise "Session update was not applied" unless session.is_a?(OpenAI::Realtime::RealtimeSessionCreateRequest) && session.instructions == "Be extra nice today!"
+
+      puts "session.updated"
+      true
+    else
+      false
+    end
+  end
+  raise "Connection closed before the session update" unless updated
+end
 ```
 
 

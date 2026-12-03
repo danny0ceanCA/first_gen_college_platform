@@ -4,7 +4,7 @@
 
 After [connecting to GPT-Live](https://developers.openai.com/api/docs/guides/live), use session events to add context, display transcripts, and manage the connection. GPT-Live can listen and speak at the same time. Track transcript text, played audio, and backend task progress separately so your interface can show what the assistant is saying and what work is still running.
 
-This guide assumes your connection has emitted `session.started`. See [Connections](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live) for connection setup and audio streaming, and [Delegation and tools](https://developers.openai.com/api/docs/guides/live-delegation) for backend work.
+Most procedures in this guide assume your connection has emitted `session.started`. For WebRTC sessions configured to wait for speech, see [Managing idle sessions](#managing-idle-sessions). See [Connections](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live) for connection setup and audio streaming, and [Delegation and tools](https://developers.openai.com/api/docs/guides/live-delegation) for backend work.
 
 
 
@@ -29,29 +29,36 @@ Choose the model, voice, and delegation mode when you create the session. Give t
 
 Choose a voice when you create the session. Set `audio.output.voice` to the API name, such as `"quartz"`. GPT-Live includes these additional voice options:
 
-| Voice    | API name   | Language   | Regional influence | Presentation | Source    |
-| -------- | ---------- | ---------- | ------------------ | ------------ | --------- |
-| Quartz   | `quartz`   | English    | Australian         | Feminine     | Generated |
-| Ripple   | `ripple`   | English    | Australian         | Masculine    | Natural   |
-| Vesper   | `vesper`   | English    | British            | Masculine    | Natural   |
-| Willow   | `willow`   | English    | Irish              | Feminine     | Natural   |
-| Stone    | `stone`    | English    | Irish              | Masculine    | Natural   |
-| Gleam    | `gleam`    | English    | North American     | Feminine     | Natural   |
-| Meridian | `meridian` | English    | North American     | Masculine    | Natural   |
-| Bossa    | `bossa`    | Portuguese | Brazilian          | Feminine     | Natural   |
-| Tempo    | `tempo`    | Portuguese | Brazilian          | Masculine    | Natural   |
-| Beacon   | `beacon`   | English    | Filipino           | Masculine    | Generated |
-| Delta    | `delta`    | English    | Southern U.S.      | Feminine     | Generated |
-| Cinder   | `cinder`   | English    | Southern U.S.      | Masculine    | Generated |
-| Nuri     | `nuri`     | German     | —                  | Feminine     | Natural   |
-| Juni     | `juni`     | German     | —                  | Feminine     | Natural   |
-| Flitz    | `flitz`    | German     | —                  | Masculine    | Natural   |
-| Brise    | `brise`    | French     | —                  | Feminine     | Natural   |
-| Sillage  | `sillage`  | French     | —                  | Masculine    | Natural   |
-| Nira     | `nira`     | Hindi      | —                  | Feminine     | Natural   |
-| Harema   | `harema`   | Japanese   | —                  | Feminine     | Natural   |
-| Shida    | `shida`    | Japanese   | —                  | Masculine    | Natural   |
-| Noeul    | `noeul`    | Korean     | —                  | Feminine     | Natural   |
+| Voice      | API name     | Language   | Regional influence | Presentation | Source    |
+| ---------- | ------------ | ---------- | ------------------ | ------------ | --------- |
+| Pearl      | `pearl`      | English    | Australian         | Feminine     | Natural   |
+| Quartz     | `quartz`     | English    | Australian         | Feminine     | Generated |
+| Ripple     | `ripple`     | English    | Australian         | Masculine    | Natural   |
+| Halo       | `halo`       | English    | British            | Feminine     | Natural   |
+| Vesper     | `vesper`     | English    | British            | Masculine    | Natural   |
+| Willow     | `willow`     | English    | Irish              | Feminine     | Natural   |
+| Stone      | `stone`      | English    | Irish              | Masculine    | Natural   |
+| Gleam      | `gleam`      | English    | North American     | Feminine     | Natural   |
+| Meridian   | `meridian`   | English    | North American     | Masculine    | Natural   |
+| Bossa      | `bossa`      | Portuguese | Brazilian          | Feminine     | Natural   |
+| Tempo      | `tempo`      | Portuguese | Brazilian          | Masculine    | Natural   |
+| Beacon     | `beacon`     | English    | Filipino           | Masculine    | Generated |
+| Delta      | `delta`      | English    | Southern U.S.      | Feminine     | Generated |
+| Cinder     | `cinder`     | English    | Southern U.S.      | Masculine    | Generated |
+| Calandria  | `calandria`  | Spanish    | Argentine          | Feminine     | Natural   |
+| Compás     | `compas`     | Spanish    | Argentine          | Masculine    | Natural   |
+| Hornero    | `hornero`    | Spanish    | Argentine          | Masculine    | Natural   |
+| Luciérnaga | `luciernaga` | Spanish    | Mexican            | Feminine     | Natural   |
+| Destello   | `destello`   | Spanish    | Mexican            | Masculine    | Natural   |
+| Nuri       | `nuri`       | German     | —                  | Feminine     | Natural   |
+| Juni       | `juni`       | German     | —                  | Feminine     | Natural   |
+| Flitz      | `flitz`      | German     | —                  | Masculine    | Natural   |
+| Brise      | `brise`      | French     | —                  | Feminine     | Natural   |
+| Sillage    | `sillage`    | French     | —                  | Masculine    | Natural   |
+| Nira       | `nira`       | Hindi      | —                  | Feminine     | Natural   |
+| Harema     | `harema`     | Japanese   | —                  | Feminine     | Natural   |
+| Shida      | `shida`      | Japanese   | —                  | Masculine    | Natural   |
+| Noeul      | `noeul`      | Korean     | —                  | Feminine     | Natural   |
 
 Regional influence describes a voice’s speaking style. Test the voice with the languages and pronunciation your application needs. To create a voice from a text description or an approved recording, see [Custom voices](https://developers.openai.com/api/docs/guides/custom-voices).
 
@@ -77,7 +84,7 @@ Use startup history to resume a topic, and append relevant context as the conver
 
 Include prior text messages in `session.input` when you create the session. For example, add this `input` field to your [session creation configuration](https://developers.openai.com/api/docs/guides/live#connect-your-first-session):
 
-```javascript
+```typescript
 export const session = {
   model: "gpt-live-1",
   input: [
@@ -206,6 +213,8 @@ If the session timeline stops, the acknowledgment can remain pending. Match ackn
 
 ### Add context during the conversation
 
+GPT-Live-1.1 uses the same context events as GPT-Live-1. For example, send a booking lookup in progress with `session.thinking.append`. Once your backend confirms the booking, use `session.commentary.append` to give the caller the result.
+
 Choose an event based on how the model should use the update:
 
 - `session.instructions.append`: add trusted application instructions that influence behavior and speech.
@@ -214,8 +223,10 @@ Choose an event based on how the model should use the update:
 
 Each event takes plain-string `content` of up to 500 tokens and a required `delegation_id`. Use `null` for session-wide context. For example, send this after your application has verified the user's acceptance and started the lookup:
 
-```javascript
-export function sendUpdate(connection) {
+```typescript
+import type { ClientEvent } from "openai/resources/live/live";
+
+export function sendUpdate(connection: { send: (event: ClientEvent) => void }) {
   connection.send({
     type: "session.thinking.append",
     event_id: "context_1",
@@ -353,8 +364,10 @@ Use `session.output_transcript.delta` for spoken captions and show backend updat
 
 Send `session.input_audio.mute` to mute input without ending the session:
 
-```javascript
-export function sendUpdate(connection) {
+```typescript
+import type { ClientEvent } from "openai/resources/live/live";
+
+export function sendUpdate(connection: { send: (event: ClientEvent) => void }) {
   connection.send({
     type: "session.input_audio.mute",
     event_id: "mute_1",
@@ -421,19 +434,8 @@ Specify the language, what the assistant should say, and that it should begin im
 > Greet the caller now in English. Introduce yourself as the support assistant and ask how you can help. Then pause and listen.
 
 1. Add the message to `session.input` with `role: "developer"` and one `input_text` content part. See [Seed a session with prior conversation](#seed-a-session-with-prior-conversation) for the message format.
-2. Wait for `session.started`, then send the same greeting instructions once through `session.commentary.append`, using a unique `event_id` and `delegation_id: null`, as shown below. Keep input audio running, including silence before the caller speaks. On WebSocket, continue sending `session.input_audio.append`; on WebRTC, keep the input audio track active.
+2. After `session.started`, keep input audio running, including silence before the caller speaks. On WebSocket, continue sending `session.input_audio.append`. On WebRTC, keep the input audio track active.
 3. Check the output audio and transcript to verify that the assistant greeted the caller. Startup instructions can improve greeting behavior, but do not guarantee that the model will speak.
-
-```json
-{
-  "type": "session.commentary.append",
-  "event_id": "greeting_1",
-  "delegation_id": null,
-  "content": "Greet the caller now in English. Introduce yourself as the support assistant and ask how you can help. Then pause and listen."
-}
-```
-
-The `session.commentary.appended` event acknowledges the request; it does not confirm that the greeting was spoken or played. GPT-Live may paraphrase the greeting, add words, or remain silent.
 
 For predictable greeting playback, exact wording, or a known playback-completion point, play a verified recording or rendered clip through your application and [control GPT-Live playback while it plays](https://developers.openai.com/api/docs/guides/voice-server-controls?api=live#control-playback-when-needed). Test greetings in the languages you support, including when the caller starts speaking during the greeting. See [Prompting voice models](https://developers.openai.com/api/docs/guides/live-prompting) for prompt design.
 
@@ -441,8 +443,10 @@ For predictable greeting playback, exact wording, or a known playback-completion
 
 Use `session.instructions.append` to request specific spoken wording for a disclosure. `session.commentary.append` may paraphrase the text. After `session.started`, for example, send:
 
-```javascript
-export function sendUpdate(connection) {
+```typescript
+import type { ClientEvent } from "openai/resources/live/live";
+
+export function sendUpdate(connection: { send: (event: ClientEvent) => void }) {
   connection.send({
     type: "session.instructions.append",
     event_id: "disclosure_1",
@@ -563,7 +567,7 @@ Save application task state alongside the source session ID. Before continuing, 
 
 Stored recordings are available for 30 days. With Zero Data Retention (ZDR), `store` is treated as `false` and forking is unavailable. For fork-based evaluations, use a non-ZDR organization with storage enabled for the project.
 
-If you have no completed stored recording, [start a new session with relevant saved text history](https://developers.openai.com/api/docs/guides/live-conversations#seed-a-session-with-prior-conversation). See [GPT-Live data controls](https://developers.openai.com/api/docs/guides/your-data#v1livesessions) for storage requirements.
+If you have no completed stored recording, [start a new session with relevant saved text history](https://developers.openai.com/api/docs/guides/live-conversations#seed-a-session-with-prior-conversation). See [GPT-Live data controls](https://developers.openai.com/api/docs/guides/data-residency#v1livesessions) for storage requirements.
 
 For example, set this field in the source session’s WebSocket `session.start` configuration or WebRTC creation request:
 
@@ -593,11 +597,11 @@ For WebSocket, wait for `session.started` before sending more commands. For WebR
 
 Set `OPENAI_API_KEY`. The examples use the stored source session ID saved by your application. They confirm startup and then close the fork. To continue the conversation, send and receive audio after `session.started` using the [WebSocket connection flow](https://developers.openai.com/api/docs/guides/voice-websockets?api=live). See the [fork WebSocket reference](https://developers.openai.com/api/reference/resources/live/fork-websocket) for the startup fields and events.
 
-```javascript
+```typescript
 import OpenAI from "openai";
 import { ForksWS } from "openai/resources/live/forks/ws";
 
-async function forkSession(sourceSessionId) {
+async function forkSession(sourceSessionId: string) {
   const ws = new ForksWS(new OpenAI(), { session_id: sourceSessionId });
   let finalized = false;
   let closeRequested = false;
@@ -779,10 +783,10 @@ end
 
 Create a new SDP offer in your frontend and send it to your backend. The following backend examples use that offer and the stored source session ID from your application:
 
-```javascript
+```typescript
 import OpenAI from "openai";
 
-async function forkSession(sourceSessionId, offerSdp) {
+async function forkSession(sourceSessionId: string, offerSdp: string) {
   const client = new OpenAI();
   const fork = await client.live.sessions.fork(sourceSessionId, {
     transport: { type: "webrtc", sdp: offerSdp },
@@ -864,12 +868,12 @@ Use the new session ID for sideband connections and session controls. Before ret
 
 After the stored recording is finalized, download its audio with `GET /v1/live/sessions/{session_id}/content`. The response is binary stereo WAV, with input audio in the left channel and output audio in the right channel. The examples use the stored session ID from your application and stream the response to `recording.wav`:
 
-```javascript
+```typescript
 import OpenAI from "openai";
 import { createWriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 
-async function downloadRecording(sessionId) {
+async function downloadRecording(sessionId: string) {
   const client = new OpenAI();
   const response = await client.live.sessions.downloadRecording(sessionId);
   if (!response.body) throw new Error("Recording response has no body");
@@ -951,7 +955,30 @@ end
 ```
 
 
-## Close idle sessions and resume
+## Managing idle sessions
+
+Use standby to keep a WebRTC connection open during inactivity and resume inference when someone speaks. For longer gaps when your application can disconnect, close the session and start another when the user returns.
+
+### Configure standby
+
+When creating a [WebRTC session](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live), set `session.wake_policy.type` to `speech` to wait for speech before starting inference. Set `session.idle_timeout_s` to a whole number from `5` to `60` to return to standby after that many seconds without an input or output transcript. If you omit the timeout, inference stays active after the first wake until the session ends.
+
+The optional `session.wake_policy.vad_threshold` controls how much evidence of speech the server's voice activity detector (VAD) needs to start inference. It accepts a number from `0` to `1` and defaults to `0.5`. Higher values require stronger evidence of speech. The threshold applies at the first wake and after each pause.
+
+Keep the microphone track active while the session is on standby. The connection and session ID stay the same. The session resumes and restores conversation history while the user speaks. After standby, the first response to a short utterance may take longer.
+
+Listen on the sideband, or on the WebRTC data channel if its event settings allow these events:
+
+- `session.resumed` indicates that inference is ready, including on the first wake.
+- `session.paused` indicates that the idle timeout stopped inference and the session entered standby. The connection and sideband remain open.
+
+GPT-Live bills standby time at a [lower rate](https://developers.openai.com/api/docs/pricing#live-session-duration) than active time.
+
+
+
+
+
+### Close an idle session and start another
 
 For applications with long gaps between interactions, close the voice session during inactivity and start a new session when the user returns. Keep conversation context and application task state so the user can continue without repeating themselves. For example, an in-car assistant can resume when the driver activates voice again, while a coding assistant can keep its backend worker running between voice conversations.
 
@@ -997,7 +1024,7 @@ Keep handling `error` events while audio is playing. Track audio interruption an
 
 ### Usage and graceful close
 
-`session.usage.updated` reports cumulative voice duration in seconds:
+`session.usage.updated` reports cumulative voice usage in seconds:
 
 ```json
 {
@@ -1008,7 +1035,7 @@ Keep handling `error` events while audio is playing. Track audio interruption an
 }
 ```
 
-Use the latest `usage.seconds` as the running total for voice duration. For example, updates of 12 and then 15 seconds mean 15 seconds of use. Track backend token usage separately from nested Responses completion events. See [Cost optimization](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live) for usage accounting.
+Use the latest `usage.seconds` as the running usage total. For example, if the value changes from 12 to 15, the total is 15 seconds. Track backend token usage separately from nested Responses completion events. See [Cost optimization](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live) for usage accounting.
 
 To close gracefully:
 

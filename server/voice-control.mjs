@@ -59,6 +59,9 @@ export function voiceControlSession({provider,providerSessionId,config,scope,job
  const measurements=liveMeasurements({log,config,sessionId:scope.sessionId,researchDeliveryV2});
  const visuals=visualCards?voiceVisualCards({emit,now}):undefined;
  let closed=false,turn=0,playback={idle:false,version:0,at:0},reportRecord,rentalQuestion,housingChoice,activeFinanceQuestion,pendingHousingQuestion,costDeskId,lastCostComparison='';
+ let pendingScope;
+ const appliedTarget=()=>scope.confirmed?(scope.studentId===null?'family':'student:'+scope.studentId):undefined;
+ const researchScopeReady=()=>scope.confirmed||(!pendingScope&&scope.studentId===null&&!config.tools.some(tool=>tool.name==='request_conversation_target'));
  const resumedHousing=new Set();
  const reports=new Map();
  const comparisonTurns=[],comparisonUpdates=new Set();
@@ -109,7 +112,7 @@ export function voiceControlSession({provider,providerSessionId,config,scope,job
  }
  const research=backgroundResearch({requireReplacementChange:researchDeliveryV2,progressive:researchDeliveryV2,post:async query=>{if(!budget.take(query))throw Error('research_limit');activeFinanceQuestion=query.mode==='finance'?query.question:undefined;visuals?.trackResearch(query.requestKey,query.question);return jobRequest('POST',undefined,query);},
   read:async id=>{const started=now();try{const value=await jobRequest('GET',id);try{observer?.poll({jobId:id,status:value.status,outcome:'completed',durationMs:now()-started});}catch{}return value;}catch(error){try{observer?.poll({jobId:id,outcome:'failed',httpStatus:error?.status,durationMs:now()-started});}catch{}throw error;}},remove:id=>jobRequest('DELETE',id),now,
-  isCurrent:query=>!closed&&query.studentId===scope.studentId&&query.sessionId===scope.sessionId,isQuiet:()=>true,
+  isCurrent:query=>!closed&&researchScopeReady()&&query.studentId===scope.studentId&&query.sessionId===scope.sessionId,isQuiet:()=>true,
   onRequest:request=>{if(request.state==='requesting')reportRecord=undefined;send({type:'origen.research.state',request});},onState:active=>emit({type:'origen.research.active',active}),
   deliver:job=>{if(closed)return;const hasEvidence=job.result&&(job.status==='completed'||researchDeliveryV2&&job.result.evidenceVersion>0&&job.result.sources?.length);
    if(hasEvidence){if(job.status==='completed')cache.put(job.query,job.result);reportRecord={job,studentId:scope.studentId};
@@ -251,13 +254,14 @@ export function voiceControlSession({provider,providerSessionId,config,scope,job
   if(item.name==='read_research_details'){
    const args=JSON.parse(item.arguments),record=researchDeliveryV2?reports.get(args.jobId):reportRecord;
    if(!scope.confirmed||!record||record.studentId!==scope.studentId||record.job.id!==args.jobId||record.job.revision!==args.revision)return {status:'research_details_unavailable',searchStarted:false,
-    ...(researchDeliveryV2&&scope.confirmed?{availableReports:[...reports.values()].filter(r=>r.studentId===scope.studentId).map(r=>({jobId:r.job.id,revision:r.job.revision,question:r.job.question}))}:{}),
+    ...(researchDeliveryV2?{availableReports:scope.confirmed?[...reports.values()].filter(r=>r.studentId===scope.studentId).map(r=>({jobId:r.job.id,revision:r.job.revision,question:r.job.question})):[]}:{}),
     instruction:'The requested report is not a retained completed result in this scope. Do not invent details, claim a new search, or automatically repeat research.'};
    if(visuals)publishResearch(record.job,{retained:true,present:reportRecord===record});
    return {status:'cached_research_details',searchStarted:false,reportState:record.job.status,jobId:record.job.id,requestId:record.job.requestId,revision:record.job.revision,searchedQuestion:record.job.question,institution:record.job.query.institution||'',text:record.job.result.text,sources:record.job.result.sources,checkedAt:record.job.result.checkedAt,findings:validatedResearchFindings(record.job.result),researchPending:record.job.status==='running',instruction:'This retained report covers searchedQuestion; reading it performs no new search. Use the cited structured findings for amounts. A scenario absent from both that scope and explicit findings is not researched, not a failed verification. Only an attempted check can establish searched-but-unverified. If a requested total is unverified, say so and give any supported subtotal with its scope; do not supply a total from a different scenario or memory. Optional recovery is active only when researchPending is true; reportState completed means the check ended, even when a requested fact remains unverified. Answer the latest question directly, then its source-supported material qualification. Do not announce checking when reusing this report.'};
   }
   const args=JSON.parse(item.arguments),mode=researchModeForTool(item.name);
-  if(!scope.confirmed||typeof args.question!=='string'||!args.question.trim()||args.question.length>3000||typeof args.institution!=='string'||args.institution.length>300)throw Error('invalid_research');
+  if(!researchScopeReady())return {status:'research_scope_unconfirmed',searchStarted:false,instruction:'No search started. Follow the current student-selection result and wait for the application to confirm the scope.'};
+  if(typeof args.question!=='string'||!args.question.trim()||args.question.length>3000||typeof args.institution!=='string'||args.institution.length>300)throw Error('invalid_research');
   // Responses may choose the ordinary lookup even when the comparison tool
   // is available. A clear correction can still use the same scoped path.
   const current=comparisonTurns.at(-1),base=reportRecord?.job;
@@ -336,6 +340,9 @@ export function voiceControlSession({provider,providerSessionId,config,scope,job
  }
  channel.onmessage=async message=>{
   const event=JSON.parse(message.data);if(closed)return;
+  if(event.type==='origen.configuration.applied'&&pendingScope&&pendingScope.eventId===event.configurationId){
+   scope=pendingScope.target;pendingScope=undefined;
+  }
   measurements.application(event);
   try{observer?.observe(event);}catch{/* Observability never controls a call. */}
   const deliveryStages={'origen.research.supplied':'supplied','origen.research.context_acknowledged':'context_acknowledged','origen.research.context_failed':'context_failed','origen.research.announced':'commentary_requested','origen.research.native_reply_observed':'native_reply_observed'};
@@ -373,7 +380,8 @@ export function voiceControlSession({provider,providerSessionId,config,scope,job
    // batch. A failed callback cannot silently choose a different student.
    for(const item of server){
     const started=now();emit({type:'origen.control.tool_call',item});
-    let result;try{result=confirmed?await researchCall(item):{status:'research_scope_unconfirmed'};}catch{result={status:'research_unavailable',instruction:'The source check could not start. Continue helping without inventing verified findings.'};}
+    const targetMatches=batch.requiredTarget===undefined||batch.requiredTarget===appliedTarget();
+    let result;try{result=confirmed&&targetMatches?await researchCall(item):{status:'research_scope_unconfirmed',searchStarted:false};}catch{result={status:'research_unavailable',instruction:'The source check could not start. Continue helping without inventing verified findings.'};}
     if(!closed){output(item,result);emit({type:'origen.control.tool_result',callId:item.call_id,output:JSON.stringify(result),durationMs:now()-started});}
    }
   }finally{clearTimeout(timer);batches.delete(lease);finishedLeases.add(lease);if(finishedLeases.size>1000)finishedLeases.delete(finishedLeases.values().next().value);if(!closed&&!batches.size)send({type:'response.create'});}
@@ -388,6 +396,14 @@ export function voiceControlSession({provider,providerSessionId,config,scope,job
    if(event.type==='conversation.item.create'&&event.item?.type==='function_call_output'){
     const item=batch?.pending.get(event.item.call_id);
     if(!item||lease!==batch.lease||typeof event.item.output!=='string'||event.item.output.length>100000)return false;
+    if(item.name==='request_conversation_target'){
+     let target=null;
+     try{
+      const requested=JSON.parse(item.arguments)?.scope;
+      if(typeof requested==='string'&&requested===appliedTarget()&&JSON.parse(event.item.output)?.status==='target_confirmed')target=requested;
+     }catch{/* An unreadable callback cannot confirm a student's selection. */}
+     batch.requiredTarget=batch.requiredTarget===undefined||batch.requiredTarget===target?target:null;
+    }
     batch.pending.delete(item.call_id);send(event);
     // The UI holds reply requests until origen.backend.finished. Waiting for
     // its response.create here would hold that finish event behind itself.
@@ -406,7 +422,26 @@ export function voiceControlSession({provider,providerSessionId,config,scope,job
   playback(value){if(typeof value.idle==='boolean'&&Number.isSafeInteger(value.version)&&value.version>=playback.version){if(value.idle!==playback.idle||value.version!==playback.version)try{observer?.playback(value);}catch{}playback={idle:value.idle,version:value.version,at:now()};}},
   suspend(){playback={...playback,idle:false,at:now()};},
   async cancel(){visuals?.cancelResearch();reportRecord=undefined;const result=await research.cancel();send({type:'origen.research.cancel'});return result;},
-  async configure(next,nextScope,eventId){if(nextScope.studentId!==scope.studentId||nextScope.confirmed!==scope.confirmed){housingChoice=undefined;rentalQuestion=undefined;costDeskId=undefined;lastCostComparison='';resumedHousing.clear();visuals?.reset();observer?.reset();reportRecord=undefined;reports.clear();cache.clear();comparisonTurns.length=0;comparisonUpdates.clear();await research.cancel();send({type:'origen.research.cancel',reason:'scope_changed'});}scope=nextScope;config=next;send({type:'session.update',event_id:eventId,session:next});},
+  async configure(next,nextScope,eventId=randomUUID(),scopeAuthorized=true){
+   const previous=pendingScope?.target||scope;
+   const changed=nextScope.studentId!==previous.studentId||nextScope.confirmed!==previous.confirmed;
+   // An updated backend tool list may arrive before the rest of its scope
+   // configuration. Only a complete, authorized application update enables
+   // research. A language-only update cannot confirm a failed selection.
+   if(changed||pendingScope){
+    pendingScope={target:nextScope,eventId:scopeAuthorized?eventId:null};
+    scope={...nextScope,confirmed:false};
+   }
+   if(changed){
+    housingChoice=undefined;rentalQuestion=undefined;activeFinanceQuestion=undefined;pendingHousingQuestion=undefined;costDeskId=undefined;lastCostComparison='';resumedHousing.clear();
+    visuals?.reset();
+    observer?.reset();reportRecord=undefined;reports.clear();cache.clear();comparisonTurns.length=0;comparisonUpdates.clear();
+    // cancel() detaches local delivery immediately. The old worker's DELETE
+    // receipt need not delay or reorder the new configuration.
+    void research.cancel();send({type:'origen.research.cancel',reason:'scope_changed'});
+   }
+   config=next;send({type:'session.update',event_id:eventId,session:next});
+  },
   settle:options=>channel.settle(options),prepareClose(){rentalQuestion=undefined;return channel.prepareClose();},flush:()=>channel.flush(),
   close(){if(closed)return;measurements.close();voiceDiagnostics.close();closed=true;visuals?.reset();reports.clear();cache.clear();comparisonTurns.length=0;comparisonUpdates.clear();for(const batch of batches.values())batch.finish(false);research.close();channel.close();void observer?.close();},
  };
@@ -539,7 +574,7 @@ export function createVoiceControl({env,authenticate,authorize,request,observeFa
         const next={...(update?.config||run.config),language,instructions:voiceLanguageInstructions((update?.config||run.config).instructions,language)};
         if(!update&&(proposed.tools||proposed.liveInstructions||proposed.liveContext||proposed.instructions!==next.instructions))return reject('invalid_update');
         const nextScope=update?.scope||run.scope;run.config=next;run.scope=nextScope;
-        run.chain=run.chain.then(()=>run.engine.configure(next,nextScope,message.event.event_id)).catch(()=>dispose(run,'update_failed'));
+        run.chain=run.chain.then(()=>run.engine.configure(next,nextScope,message.event.event_id,Boolean(update))).catch(()=>dispose(run,'update_failed'));
        }else if(!run.engine.command(message.event||{},message.lease))reject('invalid_command');
        return;
       }

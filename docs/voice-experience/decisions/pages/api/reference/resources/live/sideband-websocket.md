@@ -14,7 +14,7 @@ Authenticate from your backend with your OpenAI API key in the `Authorization: B
 
 `session_id` (required path parameter): The ID of the existing session to attach to.
 
-Attaching does not create a session or replay earlier events. The primary connection carries live media; this sideband receives reflected input and output audio. Do not send session.start or session.input_audio.append on this WebSocket.
+Attaching does not create a session. The sideband first replays events from the preceding 3 seconds, including conversation events, call-progress events, and reflected input and output audio, then continues with new events. Older events are not replayed, so attach promptly. Replayed events retain their original event_id when present; deduplicate those events by event_id. Reflected audio events do not have an event_id. The primary connection carries live media. Do not send session.start or session.input_audio.append on this WebSocket.
 
 ## Inputs
 
@@ -41,7 +41,7 @@ For a session using Responses delegation, update its tool choice. The delegation
 
 ## Outputs
 
-A configuration update is acknowledged with session.updated. You also receive subsequent session events; attaching alone does not trigger this event.
+A configuration update is acknowledged with session.updated. Attaching alone does not generate a new session.updated event, but a recent one may be replayed. After replay, you receive new session events as they occur.
 
 ### Example server event · excerpt: session.updated
 
@@ -53,8 +53,7 @@ A configuration update is acknowledged with session.updated. You also receive su
   "session": {
     "id": "live_123",
     "expires_at": 1788307200,
-    "status": "active",
-    "model": "gpt-live-1"
+    "status": "active"
   }
 }
 ```
@@ -583,7 +582,7 @@ Schema name: `LiveSessionUpdateParam`
 
                 - `skills: optional array of SkillReference { skill_id, type, version }  or Inline { description, name, source, type }  or null`
 
-                  An optional list of skills referenced by id or inline data.
+                  An optional list of skills referenced by id or inline data. Across all inline skills in this list, decoded ZIP data must total at most 50 MiB and Base64 text must total at most 70,254,592 characters, including line breaks. Skill references do not count toward these limits.
 
                   `maxItems: 200`
 
@@ -687,11 +686,113 @@ Schema name: `LiveSessionUpdateParam`
 
               - `"image_generation"`
 
-          - `Mcp object { type }`
+          - `Mcp object { type, allowed_callers, allowed_tools, 9 more }`
 
             - `type: "mcp" (default: "mcp")`
 
               - `"mcp"`
+
+            - `allowed_callers: optional array of "direct" or "programmatic" or null`
+
+              The tool invocation context(s).
+
+              `minItems: 1`
+
+              - `"direct"`
+
+              - `"programmatic"`
+
+            - `allowed_tools: optional array of string or LiveMCPToolFilterParam { read_only, tool_names }  or null`
+
+              A list of MCP tool names that are allowed for this server.
+
+              - `array of string`
+
+              - `LiveMCPToolFilterParam object { read_only, tool_names }`
+
+                - `read_only: optional boolean or null`
+
+                  Whether to allow only read-only tools for matching entries.
+
+                - `tool_names: optional array of string or null`
+
+                  A list of tool names to match against.
+
+            - `authorization: optional string or null`
+
+              This value is omitted from returned Live session data.
+
+            - `connector_id: optional string or null`
+
+              The ID of a built-in MCP connector. This field is deprecated for models released after September 1, 2026. Use `server_url` to connect to a remote MCP server, or `tunnel_id` to connect to a local MCP server.
+
+            - `defer_loading: optional boolean or null`
+
+              Whether this MCP tool should be deferred and discovered via tool search.
+
+            - `headers: optional map[string] or null`
+
+              Optional HTTP headers to send when connecting to the MCP server.
+
+            - `require_approval: optional LiveMCPRequireApprovalFilterParam { always, never }  or "always" or "never" or null`
+
+              Controls which MCP tools require explicit user approval before execution.
+
+              - `LiveMCPRequireApprovalFilterParam object { always, never }`
+
+                - `always: optional object { read_only, tool_names }  or null`
+
+                  A filter that forces approval for matching tools.
+
+                  - `read_only: optional boolean or null`
+
+                    Whether to allow only read-only tools for matching entries.
+
+                  - `tool_names: optional array of string or null`
+
+                    A list of tool names to match against.
+
+                - `never: optional object { read_only, tool_names }  or null`
+
+                  A filter that skips approval for matching tools.
+
+                  - `read_only: optional boolean or null`
+
+                    Whether to allow only read-only tools for matching entries.
+
+                  - `tool_names: optional array of string or null`
+
+                    A list of tool names to match against.
+
+              - `LiveMCPRequireApprovalAPIEnum = "always" or "never"`
+
+                Default approval behavior for MCP tool calls.
+
+                - `"always"`
+
+                - `"never"`
+
+            - `server_description: optional string or null`
+
+              An optional human-readable description of the MCP server.
+
+            - `server_label: optional string`
+
+              A label used to identify the MCP server.
+
+              `pattern: ^[A-Za-z][A-Za-z0-9_-]*$`, `maxLength: 128`
+
+            - `server_url: optional string or null`
+
+              The URL of the MCP server to connect to.
+
+              `format: uri`
+
+            - `tunnel_id: optional string or null`
+
+              The Secure MCP Tunnel ID to use instead of a direct server URL.
+
+              `pattern: ^tunnel_[a-z0-9]{32}$`
 
           - `Custom object { type }`
 
@@ -1507,7 +1608,7 @@ Schema name: `LiveDecisionItemCreateParam`
 
       The namespace of the function to call.
 
-      `pattern: ^[a-zA-Z0-9_-]+$`, `minLength: 1`, `maxLength: 64`
+      `pattern: ^[a-zA-Z0-9_-]+$`, `minLength: 1`, `maxLength: 128`
 
     - `status: optional "in_progress" or "completed" or "incomplete" or null`
 
@@ -2983,7 +3084,7 @@ Schema name: `LiveResponseItemCreateParam`
 
       The namespace of the tool that produced the output.
 
-      `pattern: ^[a-zA-Z0-9_-]+$`, `minLength: 1`, `maxLength: 64`
+      `pattern: ^[a-zA-Z0-9_-]+$`, `minLength: 1`, `maxLength: 128`
 
     - `status: optional "in_progress" or "completed" or "incomplete" or null`
 
@@ -3694,7 +3795,7 @@ Schema name: `LiveResponseItemCreateParam`
           `gpt-image-2.5-sunburst-2026-09-08`, `gpt-image-2.5-flare`,
           `gpt-image-2.5-flare-2026-09-08`, `gpt-image-2.6-sunburst`,
           `gpt-image-2.6-flare`, or `chatgpt-image-latest`. Default:
-          `gpt-image-2`.
+          `gpt-image-2.6-sunburst`.
 
           `gpt-image-1` was shut down on October 23, 2026. Use
           `gpt-image-2.5-sunburst` or `gpt-image-2.5-flare` instead.
@@ -3709,7 +3810,7 @@ Schema name: `LiveResponseItemCreateParam`
             `gpt-image-2.5-sunburst-2026-09-08`, `gpt-image-2.5-flare`,
             `gpt-image-2.5-flare-2026-09-08`, `gpt-image-2.6-sunburst`,
             `gpt-image-2.6-flare`, or `chatgpt-image-latest`. Default:
-            `gpt-image-2`.
+            `gpt-image-2.6-sunburst`.
 
             `gpt-image-1` was shut down on October 23, 2026. Use
             `gpt-image-2.5-sunburst` or `gpt-image-2.5-flare` instead.
@@ -3915,7 +4016,7 @@ Schema name: `LiveResponseItemCreateParam`
 
             - `skills: optional array of SkillReference or InlineSkill`
 
-              An optional list of skills referenced by id or inline data.
+              An optional list of skills referenced by id or inline data. Across all inline skills in this list, decoded ZIP data must total at most 50 MiB and Base64 text must total at most 70,254,592 characters, including line breaks. Skill references do not count toward these limits.
 
               `maxItems: 200`
 
@@ -4881,7 +4982,7 @@ Schema name: `LiveResponseItemCreateParam`
           `gpt-image-2.5-sunburst-2026-09-08`, `gpt-image-2.5-flare`,
           `gpt-image-2.5-flare-2026-09-08`, `gpt-image-2.6-sunburst`,
           `gpt-image-2.6-flare`, or `chatgpt-image-latest`. Default:
-          `gpt-image-2`.
+          `gpt-image-2.6-sunburst`.
 
           `gpt-image-1` was shut down on October 23, 2026. Use
           `gpt-image-2.5-sunburst` or `gpt-image-2.5-flare` instead.
@@ -4896,7 +4997,7 @@ Schema name: `LiveResponseItemCreateParam`
             `gpt-image-2.5-sunburst-2026-09-08`, `gpt-image-2.5-flare`,
             `gpt-image-2.5-flare-2026-09-08`, `gpt-image-2.6-sunburst`,
             `gpt-image-2.6-flare`, or `chatgpt-image-latest`. Default:
-            `gpt-image-2`.
+            `gpt-image-2.6-sunburst`.
 
             `gpt-image-1` was shut down on October 23, 2026. Use
             `gpt-image-2.5-sunburst` or `gpt-image-2.5-flare` instead.
@@ -6834,7 +6935,7 @@ Schema name: `LiveSessionStarted`
 
     The Unix timestamp, in seconds, at which the Live session expires.
 
-  - `model: string or "gpt-live-1"`
+  - `model: string or "gpt-live-1" or "gpt-live-1.1"`
 
     The Live model. Required in the session configuration for every transport; do not pass it as a URL query parameter.
 
@@ -6842,11 +6943,13 @@ Schema name: `LiveSessionStarted`
 
       `minLength: 1`
 
-    - `"gpt-live-1"`
+    - `"gpt-live-1" or "gpt-live-1.1"`
 
       The Live model. Required in the session configuration for every transport; do not pass it as a URL query parameter.
 
       - `"gpt-live-1"`
+
+      - `"gpt-live-1.1"`
 
   - `status: "active" (default: "active")`
 
@@ -6918,13 +7021,13 @@ Schema name: `LiveSessionStarted`
 
       The voice used for speech generated by the Live model.
 
-      - `voice: optional string or "alloy" or "ash" or "ballad" or 28 more or CustomVoice`
+      - `voice: optional string or "alloy" or "ash" or "ballad" or 35 more or CustomVoice`
 
         The voice used for Live speech, as a built-in voice name or a custom voice object containing its ID. Defaults to `marin` and cannot change after startup.
 
         - `string`
 
-        - `"alloy" or "ash" or "ballad" or 28 more`
+        - `"alloy" or "ash" or "ballad" or 35 more`
 
           The voice used for Live speech, as a built-in voice name or a custom voice object containing its ID. Defaults to `marin` and cannot change after startup.
 
@@ -6940,13 +7043,19 @@ Schema name: `LiveSessionStarted`
 
           - `"brise"`
 
+          - `"calandria"`
+
           - `"cedar"`
 
           - `"cinder"`
 
+          - `"compas"`
+
           - `"coral"`
 
           - `"delta"`
+
+          - `"destello"`
 
           - `"echo"`
 
@@ -6954,9 +7063,15 @@ Schema name: `LiveSessionStarted`
 
           - `"gleam"`
 
+          - `"halo"`
+
           - `"harema"`
 
+          - `"hornero"`
+
           - `"juni"`
+
+          - `"luciernaga"`
 
           - `"marin"`
 
@@ -6967,6 +7082,8 @@ Schema name: `LiveSessionStarted`
           - `"noeul"`
 
           - `"nuri"`
+
+          - `"pearl"`
 
           - `"quartz"`
 
@@ -7530,7 +7647,7 @@ Schema name: `LiveSessionStarted`
 
                 - `skills: optional array of SkillReference { skill_id, type, version }  or Inline { description, name, source, type }  or null`
 
-                  An optional list of skills referenced by id or inline data.
+                  An optional list of skills referenced by id or inline data. Across all inline skills in this list, decoded ZIP data must total at most 50 MiB and Base64 text must total at most 70,254,592 characters, including line breaks. Skill references do not count toward these limits.
 
                   `maxItems: 200`
 
@@ -7634,11 +7751,113 @@ Schema name: `LiveSessionStarted`
 
               - `"image_generation"`
 
-          - `Mcp object { type }`
+          - `Mcp object { type, allowed_callers, allowed_tools, 9 more }`
 
             - `type: "mcp" (default: "mcp")`
 
               - `"mcp"`
+
+            - `allowed_callers: optional array of "direct" or "programmatic" or null`
+
+              The tool invocation context(s).
+
+              `minItems: 1`
+
+              - `"direct"`
+
+              - `"programmatic"`
+
+            - `allowed_tools: optional array of string or LiveMCPToolFilterParam { read_only, tool_names }  or null`
+
+              A list of MCP tool names that are allowed for this server.
+
+              - `array of string`
+
+              - `LiveMCPToolFilterParam object { read_only, tool_names }`
+
+                - `read_only: optional boolean or null`
+
+                  Whether to allow only read-only tools for matching entries.
+
+                - `tool_names: optional array of string or null`
+
+                  A list of tool names to match against.
+
+            - `authorization: optional string or null`
+
+              This value is omitted from returned Live session data.
+
+            - `connector_id: optional string or null`
+
+              The ID of a built-in MCP connector. This field is deprecated for models released after September 1, 2026. Use `server_url` to connect to a remote MCP server, or `tunnel_id` to connect to a local MCP server.
+
+            - `defer_loading: optional boolean or null`
+
+              Whether this MCP tool should be deferred and discovered via tool search.
+
+            - `headers: optional map[string] or null`
+
+              Optional HTTP headers to send when connecting to the MCP server.
+
+            - `require_approval: optional LiveMCPRequireApprovalFilterParam { always, never }  or "always" or "never" or null`
+
+              Controls which MCP tools require explicit user approval before execution.
+
+              - `LiveMCPRequireApprovalFilterParam object { always, never }`
+
+                - `always: optional object { read_only, tool_names }  or null`
+
+                  A filter that forces approval for matching tools.
+
+                  - `read_only: optional boolean or null`
+
+                    Whether to allow only read-only tools for matching entries.
+
+                  - `tool_names: optional array of string or null`
+
+                    A list of tool names to match against.
+
+                - `never: optional object { read_only, tool_names }  or null`
+
+                  A filter that skips approval for matching tools.
+
+                  - `read_only: optional boolean or null`
+
+                    Whether to allow only read-only tools for matching entries.
+
+                  - `tool_names: optional array of string or null`
+
+                    A list of tool names to match against.
+
+              - `LiveMCPRequireApprovalAPIEnum = "always" or "never"`
+
+                Default approval behavior for MCP tool calls.
+
+                - `"always"`
+
+                - `"never"`
+
+            - `server_description: optional string or null`
+
+              An optional human-readable description of the MCP server.
+
+            - `server_label: optional string`
+
+              A label used to identify the MCP server.
+
+              `pattern: ^[A-Za-z][A-Za-z0-9_-]*$`, `maxLength: 128`
+
+            - `server_url: optional string or null`
+
+              The URL of the MCP server to connect to.
+
+              `format: uri`
+
+            - `tunnel_id: optional string or null`
+
+              The Secure MCP Tunnel ID to use instead of a direct server URL.
+
+              `pattern: ^tunnel_[a-z0-9]{32}$`
 
           - `Custom object { type }`
 
@@ -8063,6 +8282,12 @@ Schema name: `LiveSessionStarted`
   - `instructions: optional string or null`
 
     Frontend instructions for voice, conversation, interruptions, and when to delegate. Start with the [Live prompting guide](https://developers.openai.com/api/docs/guides/live-prompting); put business rules and tool workflows in a separate [backend prompt](https://developers.openai.com/api/docs/guides/live-delegation#start-with-your-existing-backend-prompt). Limited to 16,384 client-supplied tokens. Omitted or blank instructions use server defaults. Immutable after startup.
+
+  - `safety_identifier: optional string or null`
+
+    A stable identifier for your end user, used for safety monitoring and abuse detection.
+
+    `maxLength: 128`
 
   - `store: optional boolean`
 
@@ -8119,7 +8344,7 @@ Schema name: `LiveSessionStarted`
   "client_event_id": "evt_start_001",
   "session": {
     "id": "live_abc123",
-    "model": "gpt-live-1",
+    "model": "gpt-live-1.1",
     "status": "active",
     "expires_at": 1788555600,
     "instructions": "Help the caller plan a restaurant reservation. Confirm details before booking.",
@@ -8166,7 +8391,7 @@ Schema name: `LiveSessionUpdated`
 
     The Unix timestamp, in seconds, at which the Live session expires.
 
-  - `model: string or "gpt-live-1"`
+  - `model: string or "gpt-live-1" or "gpt-live-1.1"`
 
     The Live model. Required in the session configuration for every transport; do not pass it as a URL query parameter.
 
@@ -8174,11 +8399,13 @@ Schema name: `LiveSessionUpdated`
 
       `minLength: 1`
 
-    - `"gpt-live-1"`
+    - `"gpt-live-1" or "gpt-live-1.1"`
 
       The Live model. Required in the session configuration for every transport; do not pass it as a URL query parameter.
 
       - `"gpt-live-1"`
+
+      - `"gpt-live-1.1"`
 
   - `status: "active" (default: "active")`
 
@@ -8250,13 +8477,13 @@ Schema name: `LiveSessionUpdated`
 
       The voice used for speech generated by the Live model.
 
-      - `voice: optional string or "alloy" or "ash" or "ballad" or 28 more or CustomVoice`
+      - `voice: optional string or "alloy" or "ash" or "ballad" or 35 more or CustomVoice`
 
         The voice used for Live speech, as a built-in voice name or a custom voice object containing its ID. Defaults to `marin` and cannot change after startup.
 
         - `string`
 
-        - `"alloy" or "ash" or "ballad" or 28 more`
+        - `"alloy" or "ash" or "ballad" or 35 more`
 
           The voice used for Live speech, as a built-in voice name or a custom voice object containing its ID. Defaults to `marin` and cannot change after startup.
 
@@ -8272,13 +8499,19 @@ Schema name: `LiveSessionUpdated`
 
           - `"brise"`
 
+          - `"calandria"`
+
           - `"cedar"`
 
           - `"cinder"`
 
+          - `"compas"`
+
           - `"coral"`
 
           - `"delta"`
+
+          - `"destello"`
 
           - `"echo"`
 
@@ -8286,9 +8519,15 @@ Schema name: `LiveSessionUpdated`
 
           - `"gleam"`
 
+          - `"halo"`
+
           - `"harema"`
 
+          - `"hornero"`
+
           - `"juni"`
+
+          - `"luciernaga"`
 
           - `"marin"`
 
@@ -8299,6 +8538,8 @@ Schema name: `LiveSessionUpdated`
           - `"noeul"`
 
           - `"nuri"`
+
+          - `"pearl"`
 
           - `"quartz"`
 
@@ -8862,7 +9103,7 @@ Schema name: `LiveSessionUpdated`
 
                 - `skills: optional array of SkillReference { skill_id, type, version }  or Inline { description, name, source, type }  or null`
 
-                  An optional list of skills referenced by id or inline data.
+                  An optional list of skills referenced by id or inline data. Across all inline skills in this list, decoded ZIP data must total at most 50 MiB and Base64 text must total at most 70,254,592 characters, including line breaks. Skill references do not count toward these limits.
 
                   `maxItems: 200`
 
@@ -8966,11 +9207,113 @@ Schema name: `LiveSessionUpdated`
 
               - `"image_generation"`
 
-          - `Mcp object { type }`
+          - `Mcp object { type, allowed_callers, allowed_tools, 9 more }`
 
             - `type: "mcp" (default: "mcp")`
 
               - `"mcp"`
+
+            - `allowed_callers: optional array of "direct" or "programmatic" or null`
+
+              The tool invocation context(s).
+
+              `minItems: 1`
+
+              - `"direct"`
+
+              - `"programmatic"`
+
+            - `allowed_tools: optional array of string or LiveMCPToolFilterParam { read_only, tool_names }  or null`
+
+              A list of MCP tool names that are allowed for this server.
+
+              - `array of string`
+
+              - `LiveMCPToolFilterParam object { read_only, tool_names }`
+
+                - `read_only: optional boolean or null`
+
+                  Whether to allow only read-only tools for matching entries.
+
+                - `tool_names: optional array of string or null`
+
+                  A list of tool names to match against.
+
+            - `authorization: optional string or null`
+
+              This value is omitted from returned Live session data.
+
+            - `connector_id: optional string or null`
+
+              The ID of a built-in MCP connector. This field is deprecated for models released after September 1, 2026. Use `server_url` to connect to a remote MCP server, or `tunnel_id` to connect to a local MCP server.
+
+            - `defer_loading: optional boolean or null`
+
+              Whether this MCP tool should be deferred and discovered via tool search.
+
+            - `headers: optional map[string] or null`
+
+              Optional HTTP headers to send when connecting to the MCP server.
+
+            - `require_approval: optional LiveMCPRequireApprovalFilterParam { always, never }  or "always" or "never" or null`
+
+              Controls which MCP tools require explicit user approval before execution.
+
+              - `LiveMCPRequireApprovalFilterParam object { always, never }`
+
+                - `always: optional object { read_only, tool_names }  or null`
+
+                  A filter that forces approval for matching tools.
+
+                  - `read_only: optional boolean or null`
+
+                    Whether to allow only read-only tools for matching entries.
+
+                  - `tool_names: optional array of string or null`
+
+                    A list of tool names to match against.
+
+                - `never: optional object { read_only, tool_names }  or null`
+
+                  A filter that skips approval for matching tools.
+
+                  - `read_only: optional boolean or null`
+
+                    Whether to allow only read-only tools for matching entries.
+
+                  - `tool_names: optional array of string or null`
+
+                    A list of tool names to match against.
+
+              - `LiveMCPRequireApprovalAPIEnum = "always" or "never"`
+
+                Default approval behavior for MCP tool calls.
+
+                - `"always"`
+
+                - `"never"`
+
+            - `server_description: optional string or null`
+
+              An optional human-readable description of the MCP server.
+
+            - `server_label: optional string`
+
+              A label used to identify the MCP server.
+
+              `pattern: ^[A-Za-z][A-Za-z0-9_-]*$`, `maxLength: 128`
+
+            - `server_url: optional string or null`
+
+              The URL of the MCP server to connect to.
+
+              `format: uri`
+
+            - `tunnel_id: optional string or null`
+
+              The Secure MCP Tunnel ID to use instead of a direct server URL.
+
+              `pattern: ^tunnel_[a-z0-9]{32}$`
 
           - `Custom object { type }`
 
@@ -9396,6 +9739,12 @@ Schema name: `LiveSessionUpdated`
 
     Frontend instructions for voice, conversation, interruptions, and when to delegate. Start with the [Live prompting guide](https://developers.openai.com/api/docs/guides/live-prompting); put business rules and tool workflows in a separate [backend prompt](https://developers.openai.com/api/docs/guides/live-delegation#start-with-your-existing-backend-prompt). Limited to 16,384 client-supplied tokens. Omitted or blank instructions use server defaults. Immutable after startup.
 
+  - `safety_identifier: optional string or null`
+
+    A stable identifier for your end user, used for safety monitoring and abuse detection.
+
+    `maxLength: 128`
+
   - `store: optional boolean`
 
     Whether to store the session for later forking and recording download. Defaults to false for new sessions.
@@ -9451,7 +9800,7 @@ Schema name: `LiveSessionUpdated`
   "client_event_id": "evt_update_001",
   "session": {
     "id": "live_def456",
-    "model": "gpt-live-1",
+    "model": "gpt-live-1.1",
     "status": "active",
     "expires_at": 1788555600,
     "instructions": "Help the caller plan a restaurant reservation. Confirm details before booking.",
@@ -9468,7 +9817,7 @@ Schema name: `LiveSessionUpdated`
     "delegation": {
       "type": "responses",
       "responses": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "instructions": "Check restaurant availability. Ask before confirming a booking.",
         "max_output_tokens": 1024,
         "tools": []
@@ -10420,7 +10769,7 @@ Schema name: `LiveDecisionItemCreated`
 
       The namespace of the function to call.
 
-      `pattern: ^[a-zA-Z0-9_-]+$`, `minLength: 1`, `maxLength: 64`
+      `pattern: ^[a-zA-Z0-9_-]+$`, `minLength: 1`, `maxLength: 128`
 
     - `status: optional "in_progress" or "completed" or "incomplete" or null`
 
@@ -10739,9 +11088,17 @@ Schema name: `LiveSessionUsageUpdated`
 
   The cumulative Live audio usage so far.
 
-  - `seconds: number`
+  - `seconds: integer`
 
-    The cumulative Live audio duration in seconds. Do not sum this value across usage events.
+    The cumulative billable duration in whole seconds. When present, the active and paused breakdown adds up to this total.
+
+  - `active_seconds: optional integer`
+
+    The remaining billable seconds attributed to active audio and any unused prepaid duration.
+
+  - `paused_seconds: optional integer`
+
+    Billable time attributed to paused inference at the configured rate, rounded down to whole seconds.
 
 - `client_event_id: optional string`
 
@@ -10762,7 +11119,7 @@ Schema name: `LiveSessionUsageUpdated`
   "type": "session.usage.updated",
   "event_id": "evt_usage_001",
   "usage": {
-    "seconds": 32.5
+    "seconds": 32
   },
   "context_window": {
     "usage_ratio": 0.12
@@ -10814,7 +11171,7 @@ Schema name: `LiveSessionClosed`
 
     The Unix timestamp, in seconds, at which the Live session expires.
 
-  - `model: string or "gpt-live-1"`
+  - `model: string or "gpt-live-1" or "gpt-live-1.1"`
 
     The Live model. Required in the session configuration for every transport; do not pass it as a URL query parameter.
 
@@ -10822,11 +11179,13 @@ Schema name: `LiveSessionClosed`
 
       `minLength: 1`
 
-    - `"gpt-live-1"`
+    - `"gpt-live-1" or "gpt-live-1.1"`
 
       The Live model. Required in the session configuration for every transport; do not pass it as a URL query parameter.
 
       - `"gpt-live-1"`
+
+      - `"gpt-live-1.1"`
 
   - `status: "active" (default: "active")`
 
@@ -10898,13 +11257,13 @@ Schema name: `LiveSessionClosed`
 
       The voice used for speech generated by the Live model.
 
-      - `voice: optional string or "alloy" or "ash" or "ballad" or 28 more or CustomVoice`
+      - `voice: optional string or "alloy" or "ash" or "ballad" or 35 more or CustomVoice`
 
         The voice used for Live speech, as a built-in voice name or a custom voice object containing its ID. Defaults to `marin` and cannot change after startup.
 
         - `string`
 
-        - `"alloy" or "ash" or "ballad" or 28 more`
+        - `"alloy" or "ash" or "ballad" or 35 more`
 
           The voice used for Live speech, as a built-in voice name or a custom voice object containing its ID. Defaults to `marin` and cannot change after startup.
 
@@ -10920,13 +11279,19 @@ Schema name: `LiveSessionClosed`
 
           - `"brise"`
 
+          - `"calandria"`
+
           - `"cedar"`
 
           - `"cinder"`
 
+          - `"compas"`
+
           - `"coral"`
 
           - `"delta"`
+
+          - `"destello"`
 
           - `"echo"`
 
@@ -10934,9 +11299,15 @@ Schema name: `LiveSessionClosed`
 
           - `"gleam"`
 
+          - `"halo"`
+
           - `"harema"`
 
+          - `"hornero"`
+
           - `"juni"`
+
+          - `"luciernaga"`
 
           - `"marin"`
 
@@ -10947,6 +11318,8 @@ Schema name: `LiveSessionClosed`
           - `"noeul"`
 
           - `"nuri"`
+
+          - `"pearl"`
 
           - `"quartz"`
 
@@ -11510,7 +11883,7 @@ Schema name: `LiveSessionClosed`
 
                 - `skills: optional array of SkillReference { skill_id, type, version }  or Inline { description, name, source, type }  or null`
 
-                  An optional list of skills referenced by id or inline data.
+                  An optional list of skills referenced by id or inline data. Across all inline skills in this list, decoded ZIP data must total at most 50 MiB and Base64 text must total at most 70,254,592 characters, including line breaks. Skill references do not count toward these limits.
 
                   `maxItems: 200`
 
@@ -11614,11 +11987,113 @@ Schema name: `LiveSessionClosed`
 
               - `"image_generation"`
 
-          - `Mcp object { type }`
+          - `Mcp object { type, allowed_callers, allowed_tools, 9 more }`
 
             - `type: "mcp" (default: "mcp")`
 
               - `"mcp"`
+
+            - `allowed_callers: optional array of "direct" or "programmatic" or null`
+
+              The tool invocation context(s).
+
+              `minItems: 1`
+
+              - `"direct"`
+
+              - `"programmatic"`
+
+            - `allowed_tools: optional array of string or LiveMCPToolFilterParam { read_only, tool_names }  or null`
+
+              A list of MCP tool names that are allowed for this server.
+
+              - `array of string`
+
+              - `LiveMCPToolFilterParam object { read_only, tool_names }`
+
+                - `read_only: optional boolean or null`
+
+                  Whether to allow only read-only tools for matching entries.
+
+                - `tool_names: optional array of string or null`
+
+                  A list of tool names to match against.
+
+            - `authorization: optional string or null`
+
+              This value is omitted from returned Live session data.
+
+            - `connector_id: optional string or null`
+
+              The ID of a built-in MCP connector. This field is deprecated for models released after September 1, 2026. Use `server_url` to connect to a remote MCP server, or `tunnel_id` to connect to a local MCP server.
+
+            - `defer_loading: optional boolean or null`
+
+              Whether this MCP tool should be deferred and discovered via tool search.
+
+            - `headers: optional map[string] or null`
+
+              Optional HTTP headers to send when connecting to the MCP server.
+
+            - `require_approval: optional LiveMCPRequireApprovalFilterParam { always, never }  or "always" or "never" or null`
+
+              Controls which MCP tools require explicit user approval before execution.
+
+              - `LiveMCPRequireApprovalFilterParam object { always, never }`
+
+                - `always: optional object { read_only, tool_names }  or null`
+
+                  A filter that forces approval for matching tools.
+
+                  - `read_only: optional boolean or null`
+
+                    Whether to allow only read-only tools for matching entries.
+
+                  - `tool_names: optional array of string or null`
+
+                    A list of tool names to match against.
+
+                - `never: optional object { read_only, tool_names }  or null`
+
+                  A filter that skips approval for matching tools.
+
+                  - `read_only: optional boolean or null`
+
+                    Whether to allow only read-only tools for matching entries.
+
+                  - `tool_names: optional array of string or null`
+
+                    A list of tool names to match against.
+
+              - `LiveMCPRequireApprovalAPIEnum = "always" or "never"`
+
+                Default approval behavior for MCP tool calls.
+
+                - `"always"`
+
+                - `"never"`
+
+            - `server_description: optional string or null`
+
+              An optional human-readable description of the MCP server.
+
+            - `server_label: optional string`
+
+              A label used to identify the MCP server.
+
+              `pattern: ^[A-Za-z][A-Za-z0-9_-]*$`, `maxLength: 128`
+
+            - `server_url: optional string or null`
+
+              The URL of the MCP server to connect to.
+
+              `format: uri`
+
+            - `tunnel_id: optional string or null`
+
+              The Secure MCP Tunnel ID to use instead of a direct server URL.
+
+              `pattern: ^tunnel_[a-z0-9]{32}$`
 
           - `Custom object { type }`
 
@@ -12044,6 +12519,12 @@ Schema name: `LiveSessionClosed`
 
     Frontend instructions for voice, conversation, interruptions, and when to delegate. Start with the [Live prompting guide](https://developers.openai.com/api/docs/guides/live-prompting); put business rules and tool workflows in a separate [backend prompt](https://developers.openai.com/api/docs/guides/live-delegation#start-with-your-existing-backend-prompt). Limited to 16,384 client-supplied tokens. Omitted or blank instructions use server defaults. Immutable after startup.
 
+  - `safety_identifier: optional string or null`
+
+    A stable identifier for your end user, used for safety monitoring and abuse detection.
+
+    `maxLength: 128`
+
   - `store: optional boolean`
 
     Whether to store the session for later forking and recording download. Defaults to false for new sessions.
@@ -12090,9 +12571,17 @@ Schema name: `LiveSessionClosed`
 
   The final cumulative Live audio usage after session finalization.
 
-  - `seconds: number`
+  - `seconds: integer`
 
-    The cumulative Live audio duration in seconds. Do not sum this value across usage events.
+    The cumulative billable duration in whole seconds. When present, the active and paused breakdown adds up to this total.
+
+  - `active_seconds: optional integer`
+
+    The remaining billable seconds attributed to active audio and any unused prepaid duration.
+
+  - `paused_seconds: optional integer`
+
+    Billable time attributed to paused inference at the configured rate, rounded down to whole seconds.
 
 - `client_event_id: optional string`
 
@@ -12108,7 +12597,7 @@ Schema name: `LiveSessionClosed`
   "reason": "close_requested",
   "session": {
     "id": "live_abc123",
-    "model": "gpt-live-1",
+    "model": "gpt-live-1.1",
     "status": "active",
     "expires_at": 1788555600,
     "instructions": "Help the caller plan a restaurant reservation. Confirm details before booking.",
@@ -12127,7 +12616,7 @@ Schema name: `LiveSessionClosed`
     }
   },
   "usage": {
-    "seconds": 45.8
+    "seconds": 45
   }
 }
 ```
@@ -12236,6 +12725,68 @@ Schema name: `LiveInfoEvent`
   "event_id": "evt_info_001",
   "code": "data_channel_permissions",
   "message": "The frontend data channel is configured with restricted event permissions."
+}
+```
+
+<a id="session.resumed"></a>
+
+### session.resumed
+
+Sent when speech wakes inference and it is ready for audio in a Live WebRTC session. This occurs on the first wake and after each later wake. Delivered to the sideband and, when permitted by its event settings, the data channel.
+
+#### Schema
+
+Schema name: `LiveSessionResumed`
+
+- `event_id: string`
+
+  The unique ID of the Live server event.
+
+- `type: "session.resumed" (default: "session.resumed")`
+
+  - `"session.resumed"`
+
+- `client_event_id: optional string`
+
+  The event_id of the client command associated with this server event, when supplied.
+
+#### Example
+
+```json
+{
+  "type": "session.resumed",
+  "event_id": "evt_resumed_001"
+}
+```
+
+<a id="session.paused"></a>
+
+### session.paused
+
+Sent when the idle timeout pauses inference in a Live WebRTC session. The WebRTC connection, sideband, and session ID persist. Delivered to the sideband and, when permitted by its event settings, the data channel.
+
+#### Schema
+
+Schema name: `LiveSessionPaused`
+
+- `event_id: string`
+
+  The unique ID of the Live server event.
+
+- `type: "session.paused" (default: "session.paused")`
+
+  - `"session.paused"`
+
+- `client_event_id: optional string`
+
+  The event_id of the client command associated with this server event, when supplied.
+
+#### Example
+
+```json
+{
+  "type": "session.paused",
+  "event_id": "evt_paused_001"
 }
 ```
 

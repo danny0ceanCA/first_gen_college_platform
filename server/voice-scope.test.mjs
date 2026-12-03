@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {voiceSession} from './profile-voice.mjs';
-import {resolveScope,beforeScopeRequest} from '../src/conversationScope.mjs';
+import {resolveScope,beforeScopeRequest,openingVoiceScope} from '../src/conversationScope.mjs';
+test('opening selection confirms only the explicitly chosen visible student and preserves confirmed family scope',()=>{
+ const waiting={id:'one',confirmed:false};
+ assert.deepEqual(openingVoiceScope(waiting,'one','one'),{id:'one',confirmed:true});
+ assert.equal(openingVoiceScope(waiting,'one'),waiting);
+ assert.equal(openingVoiceScope(waiting,'two','one'),waiting);
+ assert.equal(openingVoiceScope(waiting,'two','two'),waiting);
+ const family={id:null,confirmed:true};
+ assert.equal(openingVoiceScope(family,'one','one'),family);
+});
 const students=[{id:'one',name:'Sofia'},{id:'two',name:'Sofia'}];
 test('unconfirmed parent sessions offer routing only and omit private history',()=>{
  for(const mode of ['finance','admissions','planning']){

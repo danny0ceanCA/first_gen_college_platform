@@ -29,6 +29,146 @@ function fixture(options={}){
  return {engine,sent,events,jobs,backend,call};
 }
 
+for(const language of ['en','es'])test(language+': unsuccessful Live delegations never dispatch staged tools or retry them',async()=>{
+ const f=fixture({config:{model:'gpt-live-1.1',language}});
+ const question=language==='es'?'¿Cuál es la matrícula de Example?':'What is tuition at Example?';
+ try{
+  for(const [index,[terminal,status]] of [
+   ['response.failed','failed'],['response.cancelled','cancelled'],['response.incomplete','incomplete'],
+   ['response.completed','failed'],
+  ].entries()){
+   const id='stopped-'+index;
+   f.backend('response.created',id);
+   const lookup=tool('lookup_financial_aid','research-'+id,{question,institution:'Example'});
+   const draft=tool('propose_profile','draft-'+id,{});
+   for(const item of [lookup,draft])f.backend('response.output_item.done',id,{item:{...item,status:'completed'}});
+   const outcome={response:{id,status,output:[]}};
+   f.backend(terminal,id,outcome);
+   await until(()=>f.events.some(event=>event.type==='origen.backend.finished'&&event.response_id===id)||f.events.some(event=>event.controlLease));
+   assert.equal(f.events.some(event=>event.controlLease),false,'no browser callback for unfinished work');
+   f.backend(terminal,id,outcome);
+   await pause(0);
+   for(const type of ['origen.backend.model_finished','origen.backend.finished']){
+    const matches=f.events.filter(event=>event.type===type&&event.response_id===id);
+    assert.equal(matches.length,1);assert.equal(matches[0].outcome,status);
+   }
+  }
+  assert.equal(f.jobs.length,0);
+  assert.equal(f.sent.some(event=>['response.create','response.item.create','session.commentary.append'].includes(event.type)),false);
+  f.call([tool('lookup_financial_aid','fresh-lookup',{question,institution:'Example'})],'fresh-response');
+  await until(()=>f.sent.some(event=>event.type==='response.create'));
+  assert.equal(f.jobs.filter(job=>job.method==='POST').length,1);
+  assert.equal(f.jobs.find(job=>job.method==='POST').body.requestKey,'fresh-lookup');
+ }finally{f.engine.close();}
+});
+
+for(const language of ['en','es'])test(language+': private research waits for the entire student handoff, including after an unsuccessful first selection',async()=>{
+ const initial={sessionId:'physical-call',studentId:null,confirmed:false};
+ const selected={...initial,studentId:'aiden',confirmed:true};
+ const select={name:'request_conversation_target'};
+ const settings={...config,model:'gpt-live-1.1',language,tools:[select,{name:'lookup_financial_aid'}],liveInstructions:'Continue in the selected student scope.'};
+ const f=fixture({scope:initial,config:{...settings,liveInstructions:undefined,tools:[select]}});
+ const question=language==='es'?'¿Cuánto cuesta la matrícula para mi estudiante?':'What is tuition for my student?';
+ async function lookup(id){
+  f.call([tool('lookup_financial_aid',id,{institution:'Example',question})],'response-'+id);
+  await until(()=>f.sent.some(e=>e.item?.call_id===id));
+  return JSON.parse(f.sent.find(e=>e.item?.call_id===id).item.output);
+ }
+ try{
+  await f.engine.configure(settings,selected,'pick-aiden');
+  const first=f.sent.find(e=>e.type==='session.instructions.append');
+  assert.ok(first);
+  f.engine.receive({type:'session.updated',client_event_id:'pick-aiden'});
+  assert.equal((await lookup('before-context')).status,'research_scope_unconfirmed');
+  f.engine.receive({type:'error',error:{code:'invalid_request_error',client_event_id:first.event_id}});
+  await until(()=>f.events.some(e=>e.type==='error'&&e.error.event_id==='pick-aiden'));
+  f.engine.receive({type:'session.instructions.appended',client_event_id:first.event_id});
+  assert.equal((await lookup('after-rejection')).status,'research_scope_unconfirmed');
+  // The UI may change languages before the parent retries the selection.
+  const changedLanguage={...settings,language:language==='en'?'es':'en'};
+  const start=f.sent.length;
+  await f.engine.configure(changedLanguage,selected,'language-only',false);
+  f.engine.receive({type:'session.updated',client_event_id:'language-only'});
+  for(const packet of f.sent.slice(start).filter(e=>e.type==='session.instructions.append'))f.engine.receive({type:'session.instructions.appended',client_event_id:packet.event_id});
+  await until(()=>f.events.some(e=>e.type==='origen.configuration.applied'&&e.configurationId==='language-only'));
+  assert.equal((await lookup('after-language')).status,'research_scope_unconfirmed');
+  assert.equal(f.jobs.filter(job=>job.method==='POST').length,0);
+  assert.ok(!f.events.some(e=>e.type==='origen.visual.research'));
+  const retryStart=f.sent.length;
+  await f.engine.configure(settings,selected,'retry-aiden');
+  f.engine.receive({type:'session.updated',client_event_id:'retry-aiden'});
+  for(const packet of f.sent.slice(retryStart).filter(e=>e.type==='session.instructions.append'))f.engine.receive({type:'session.instructions.appended',client_event_id:packet.event_id});
+  await until(()=>f.events.some(e=>e.type==='origen.configuration.applied'&&e.configurationId==='retry-aiden'));
+  assert.equal((await lookup('after-confirmation')).status,'research_pending');
+  const jobs=f.jobs.filter(job=>job.method==='POST');
+  assert.deepEqual(jobs.map(job=>[job.body.studentId,job.body.language,job.body.requestKey]),[['aiden',language,'after-confirmation']]);
+ }finally{f.engine.close();}
+});
+
+test('a slow old-job cancellation cannot delay or restore a superseded student handoff',async()=>{
+ let finishDelete;
+ const deletion=new Promise(resolve=>{finishDelete=resolve;});
+ const posts=[];
+ const f=fixture({researchDeliveryV2:true,jobRequest:async(method,id,body)=>{
+  if(method==='POST'){posts.push(body);return {id:'job-'+posts.length,status:'queued'};}
+  if(method==='DELETE')await deletion;
+  return {id,status:method==='DELETE'?'cancelled':'running'};
+ }});
+ try{
+  const lookup=id=>f.call([tool('lookup_financial_aid',id,{institution:'Example',question:'What is tuition?'})],'response-'+id);
+  lookup('previous-job');await until(()=>f.sent.some(e=>e.item?.call_id==='previous-job'));
+  const first=f.engine.configure(config,{sessionId:'physical-call',studentId:'first',confirmed:true},'first');
+  const newest=f.engine.configure(config,{sessionId:'physical-call',studentId:'newest',confirmed:true},'newest');
+  await until(()=>f.sent.some(e=>e.type==='session.update'&&e.event_id==='newest'));
+  f.engine.receive({type:'session.updated',client_event_id:'newest'});
+  await until(()=>f.events.some(e=>e.type==='origen.configuration.applied'&&e.configurationId==='newest'));
+  finishDelete();await Promise.all([first,newest]);
+  assert.equal(f.sent.filter(e=>e.type==='session.update').at(-1).event_id,'newest');
+  f.engine.receive({type:'session.updated',client_event_id:'first'});
+  lookup('new-job');await until(()=>f.sent.some(e=>e.item?.call_id==='new-job'));
+  assert.deepEqual(posts.map(body=>body.studentId),['aiden','newest']);
+ }finally{finishDelete();f.engine.close();}
+});
+
+for(const language of ['en','es'])test(language+': a dependent research request uses only the successfully selected student in its batch',async()=>{
+ const tools=[{name:'request_conversation_target'},{name:'lookup_financial_aid'}];
+ const settings={...config,model:'gpt-live-1.1',language,tools};
+ const f=fixture({config:settings});
+ const institution='Example',question=language==='es'?'¿Cuánto cuesta para Elodie?':'What would it cost for Elodie?';
+ try{
+  async function mixed(id,target,status,changeStudent){
+   f.call([tool('request_conversation_target','select-'+id,{scope:'student:'+target}),tool('lookup_financial_aid','lookup-'+id,{institution,question})],id);
+   await until(()=>f.events.some(e=>e.response?.id===id&&e.controlLease));
+   const lease=f.events.find(e=>e.response?.id===id&&e.controlLease).controlLease;
+   if(changeStudent){
+    await f.engine.configure(settings,{sessionId:'physical-call',studentId:target,confirmed:true},'configure-'+id);
+    f.engine.receive({type:'session.updated',client_event_id:'configure-'+id});
+    await until(()=>f.events.some(e=>e.type==='origen.configuration.applied'&&e.configurationId==='configure-'+id));
+   }
+   assert.ok(f.engine.command({type:'conversation.item.create',item:{type:'function_call_output',call_id:'select-'+id,output:JSON.stringify({status})}},lease));
+   await until(()=>f.sent.some(e=>e.item?.call_id==='lookup-'+id));
+   assert.equal(f.sent.filter(e=>e.item?.call_id==='select-'+id).length,1);
+   const receipts=f.sent.filter(e=>e.item?.call_id==='lookup-'+id);
+   assert.equal(receipts.length,1);return JSON.parse(receipts[0].item.output);
+  }
+  assert.equal((await mixed('failed','elodie','target_update_failed',false)).status,'research_scope_unconfirmed');
+  assert.equal((await mixed('mismatch','elodie','target_confirmed',false)).status,'research_scope_unconfirmed');
+  assert.deepEqual(f.jobs.filter(job=>job.method==='POST'),[]);
+  assert.equal((await mixed('selected','elodie','target_confirmed',true)).status,'research_pending');
+  assert.deepEqual(f.jobs.filter(job=>job.method==='POST').map(job=>[job.body.requestKey,job.body.studentId]),[['lookup-selected','elodie']]);
+ }finally{f.engine.close();}
+});
+
+test('independently advertised public research can run without a student or selection tool',async()=>{
+ const f=fixture({scope:{sessionId:'public-call',studentId:null,confirmed:false}});
+ try{
+  f.call([tool('lookup_financial_aid','public',{institution:'Example',question:'What is the published tuition?'})],'public-lookup');
+  await until(()=>f.sent.some(e=>e.item?.call_id==='public'));
+  assert.equal(JSON.parse(f.sent.find(e=>e.item?.call_id==='public').item.output).status,'research_pending');
+  assert.deepEqual(f.jobs.filter(job=>job.method==='POST').map(job=>job.body.studentId),[null]);
+ }finally{f.engine.close();}
+});
+
 for(const language of ['en','es'])test(language+': a known rental plan survives generic off-campus tool wording',async()=>{
  const f=fixture({researchDeliveryV2:true,config:{language,housingPlan:'renting'}});
  try{

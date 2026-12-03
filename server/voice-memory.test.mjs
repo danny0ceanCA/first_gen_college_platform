@@ -1,9 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {appendConversationTurn,mergeConversationSources,recentConversationMemory,selectConversationMemory} from '../src/voiceMemory.mjs';
+import {appendConversationTurn,mergeConversationSources,pendingCallerTranscripts,recentConversationMemory,selectConversationMemory} from '../src/voiceMemory.mjs';
 import {flushPendingHistory} from '../src/pendingHistory.mjs';
 import {validateMemory} from './history.mjs';
 import {voiceSession} from './profile-voice.mjs';
+
+for(const [language,first,last] of [['en','Actually, ','we will rent.'],['es','En realidad ','vamos a alquilar.']]){
+ test(language+': only unrecorded caller words in the original confirmed scope survive disconnection',()=>{
+  const pending=pendingCallerTranscripts();
+  for(const [id,scope] of [['said','a'],['tail','a'],['sibling','b'],['unconfirmed',undefined],['switch','a']]){
+   pending.observe(id,first,scope,'finance',language);
+   pending.observe(id,last,id==='switch'?'b':id==='unconfirmed'?'a':scope,'finance',language);
+  }
+  pending.recorded('said');
+  assert.deepEqual(pending.finish('a'),[{role:'user',text:first+last,topic:'finance',language,transcriptStatus:'partial_at_close'}]);
+  assert.deepEqual(pending.finish('a'),[]);
+  pending.observe('family',first,null,'planning',language);
+  assert.equal(pending.finish(null)[0].text,first);
+  pending.observe('privacy',first,'a','planning',language);
+  assert.deepEqual(pending.finish(undefined),[]);
+ });
+}
 
 test('live summary retains early facts across sixty exchanges',()=>{
  let turns=[];for(let i=0;i<120;i++)turns=appendConversationTurn(turns,{role:i%2?'assistant':'user',text:`Fact ${i}`});

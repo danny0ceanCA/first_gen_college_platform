@@ -8,14 +8,15 @@ See [Live Measurement Plan](LIVE_MEASUREMENT_PLAN.md) for implemented telemetry,
 
 ## Living audit
 
-See [Live Configuration Audit](LIVE_CONFIGURATION_AUDIT.md) for source-backed findings about Origen's Live architecture and natural conversation configuration. This local working document is separate from the 45 official documentation snapshots below.
+See [Live Configuration Audit](LIVE_CONFIGURATION_AUDIT.md) for the November 6 review of Origen's Live architecture and natural conversation configuration.
 
 Official Markdown snapshots for the [Responses overview](https://developers.openai.com/api/reference/responses/overview), [Python Responses reference](https://developers.openai.com/api/reference/python/resources/responses), their Responses reference subpages, and the related guides selected in [Origen's saved reference](../OPENAI_RESPONSES_REFERENCE.md).
 
-**Status: 45 official Markdown pages saved on November 6, 2026.** Source URLs, timestamps, and checksums are recorded in [manifest.json](manifest.json). Older `/docs/` links map to `/api/docs/`; the images guide is now `images-vision`.
+**50 official Markdown pages.** The November 6 collection contained 45 pages. The December 3 Live update refreshed four guides and added the model cards, deprecation schedule, getting-started guide and migration guide. Each page has its own source, retrieval time and checksum in [manifest.json](manifest.json).
 
 ## Saved pages
 
+- [api/docs/deprecations.md](pages/api/docs/deprecations.md)
 - [api/docs/guides/background.md](pages/api/docs/guides/background.md)
 - [api/docs/guides/conversation-state.md](pages/api/docs/guides/conversation-state.md)
 - [api/docs/guides/fast-mode.md](pages/api/docs/guides/fast-mode.md)
@@ -23,8 +24,10 @@ Official Markdown snapshots for the [Responses overview](https://developers.open
 - [api/docs/guides/flex-processing.md](pages/api/docs/guides/flex-processing.md)
 - [api/docs/guides/function-calling.md](pages/api/docs/guides/function-calling.md)
 - [api/docs/guides/images-vision.md](pages/api/docs/guides/images-vision.md)
+- [api/docs/guides/live.md](pages/api/docs/guides/live.md)
 - [api/docs/guides/live-conversations.md](pages/api/docs/guides/live-conversations.md)
 - [api/docs/guides/live-delegation.md](pages/api/docs/guides/live-delegation.md)
+- [api/docs/guides/live-migration.md](pages/api/docs/guides/live-migration.md)
 - [api/docs/guides/live-prompting.md](pages/api/docs/guides/live-prompting.md)
 - [api/docs/guides/prompt-caching.md](pages/api/docs/guides/prompt-caching.md)
 - [api/docs/guides/reasoning.md](pages/api/docs/guides/reasoning.md)
@@ -40,6 +43,8 @@ Official Markdown snapshots for the [Responses overview](https://developers.open
 - [api/docs/guides/voice-server-controls.md](pages/api/docs/guides/voice-server-controls.md)
 - [api/docs/guides/websocket-mode.md](pages/api/docs/guides/websocket-mode.md)
 - [api/docs/guides/your-data.md](pages/api/docs/guides/your-data.md)
+- [api/docs/models/gpt-live-1.md](pages/api/docs/models/gpt-live-1.md)
+- [api/docs/models/gpt-live-1.1.md](pages/api/docs/models/gpt-live-1.1.md)
 - [api/docs/quickstart.md](pages/api/docs/quickstart.md)
 - [api/reference/python/resources/responses.md](pages/api/reference/python/resources/responses.md)
 - [api/reference/resources/beta/subresources/responses/streaming-events.md](pages/api/reference/resources/beta/subresources/responses/streaming-events.md)

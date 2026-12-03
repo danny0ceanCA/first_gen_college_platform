@@ -4,16 +4,19 @@ import {liveContextPackets,researchContextPackets,researchStateContext} from './
 import {researchBriefSelection} from './researchBrief.mjs';
 import {researchDelivery} from './researchDelivery.mjs';
 import {liveSelectionDelivery} from './liveSelectionDelivery.mjs';
+import {selectionQuestion} from './liveSelectionBrief.mjs';
 import {isResearchAcknowledgment,researchSpeechObservation} from './researchSpeechObservation.mjs';
 import {liveSelectionRecovery} from './liveSelectionRecovery.mjs';
-export const liveChannelRevision='selection-handoff-2026-11-16';
+export const liveChannelRevision='brief-table-context-2026-11-23';
 export const liveBackendDeadlineMs=25000;
 const trailingClause=/(?:[,;:…—–-]|\.{2,}|\b(?:and|or|but|because|then|the|to|with|y|o|pero|porque|entonces|el|la|de|con))\s*$/iu;
 const openQuestion=/(?:[?？]["”’')]*|(?:^|[.!。]\s+|¿)(?:do you|would you|can you|what|which|how|quieres|te gustar[ií]a|qu[eé]|cu[aá]l|c[oó]mo)\b[^.!?。！？]*)\s*$/iu;
 const yieldRequest=/^[¿¡]?(?:wait|hold on|stop (?:there|for a moment)|no[ ,]+(?:i mean|i meant|actually)|actually[ ,]+(?:i meant|i mean|how|what|can we)|how (?:should|can|do) i|espera(?: un momento)?|un momento|no[ ,]+(?:quise decir|me refiero)|en realidad[ ,]+(?:quer[ií]a decir|c[oó]mo|qu[eé])|c[oó]mo (?:elijo|puedo|debo|hago))(?:$|[\s,.!?¿¡])/iu;
 export function studentLiveChannel(raw,{getTurn=()=>'',schedule=setTimeout,cancel=clearTimeout,now=Date.now,isPlaybackIdle=()=>false,getPlaybackVersion=()=>0,researchDeliveryV2=false,canRecoverReply=()=>false,classifyReply}={}){
  let live=false,started=false,closed=false,session={},opening=false,continuation=false;
+ let conversationSpeechObserved=false;
  let input='',inputId='',turnItemId='',inputTimer,output='',outputId='',outputTimer,epoch=0,outputMetadata={};
+ let settledSelectionInput=null;
  let queue=[],handlers={},updates=new Map(),responses=new Map(),seenResponses=new Set(),lastInput=0,recentInput=null,repliedSinceInput=false;
  let draftTimer,lastDelegatedEpoch=-1,lastAudibleVersion=0,backendBlockedEpoch=-1,ending=false;
  let researchReady=null,researchTimer,lastOutputAt=0,lastOutputText='',lastSoundVersion=0,lastSoundAt=0,toolHandlers=0,finishingOutput=0;
@@ -176,6 +179,14 @@ export function studentLiveChannel(raw,{getTurn=()=>'',schedule=setTimeout,cance
  async function flushInput(){
   if(inputTimer)cancel(inputTimer);inputTimer=null;if(!inputId||!input)return;
   const item_id=inputId,transcript=input,inputEpoch=epoch;input='';inputId='';
+  if(ending){
+   // The browser already has these caption fragments for its scoped summary.
+   // A cutoff is not a completed request or consent for another tool action.
+   await emit({type:'input_audio_buffer.speech_stopped',item_id,liveBoundary:'call_ended'});
+   return;
+  }
+  settledSelectionInput=session.tools?.some(tool=>tool.name==='request_conversation_target')
+   ? {epoch:inputEpoch,configurationVersion,text:transcript.slice(-800)} : null;
   recentInput=repliedSinceInput?null:{transcript,lastInput};
   await emit({type:'input_audio_buffer.speech_stopped',item_id,liveBoundary:'transcript_quiet_estimate'});
   await emit({type:'conversation.item.input_audio_transcription.completed',item_id,transcript});
@@ -242,10 +253,15 @@ export function studentLiveChannel(raw,{getTurn=()=>'',schedule=setTimeout,cance
   }
   if(e.type==='session.input_transcript.delta'&&typeof e.delta==='string'){
    if(ending)return;
+   // A socket read can deliver several ordered fragments in one tick. Apply
+   // each fragment before yielding to an asynchronous UI or server observer.
+   const notifications=[];
+   if(e.delta.trim())conversationSpeechObserved=true;
    selectionRecovery.input({newTurn:!inputId,assistantContinuation:!!outputId&&!!lastOutputText&&!/[.!?。！？]["”’')]*\s*$/u.test(lastOutputText)});
    // Keep the provider interval intact for overlap diagnostics. Grouped input
    // below remains an estimated turn and must not replace this timing evidence.
-   void emit(e);if(closed)return;
+   const itemId=inputId||id();
+   notifications.push(emit({...e,origenTurnId:itemId}));if(closed)return Promise.all(notifications);
    selectionDelivery.caller(e.delta);
    if(researchDeliveryV2){deliveryTracker.caller();if(outputId)speechObservation.caller(e);}
    // Live already has the facts. Let it use them in this caller-led exchange
@@ -265,9 +281,9 @@ export function studentLiveChannel(raw,{getTurn=()=>'',schedule=setTimeout,cance
     const continued=recentInput&&now()-recentInput.lastInput<2500;
     input=continued?recentInput.transcript:'';recentInput=null;
     yieldPrefixLength=0;
-    epoch++;inputId=id();turnItemId=inputId;await emit({type:'input_audio_buffer.speech_started',item_id:inputId,liveBoundary:continued?'transcript_continuation':'transcript_observed'});
+    epoch++;inputId=itemId;turnItemId=inputId;notifications.push(emit({type:'input_audio_buffer.speech_started',item_id:inputId,liveBoundary:continued?'transcript_continuation':'transcript_observed'}));
    }
-   if(closed)return;lastInput=now();
+   if(closed)return Promise.all(notifications);lastInput=now();
    if(researchDeliveryV2&&input&&isResearchAcknowledgment(input))yieldPrefixLength=input.length;
    input+=e.delta;
    // The latest transcript fragment can be slightly ahead of or behind the audio.
@@ -276,11 +292,14 @@ export function studentLiveChannel(raw,{getTurn=()=>'',schedule=setTimeout,cance
     Number.isFinite(e.start_ms)&&Number.isFinite(lastAssistantStart)&&Number.isFinite(lastAssistantEnd)&&
     e.start_ms>=lastAssistantStart&&e.start_ms<=lastAssistantEnd+800&&yieldRequest.test(input.slice(yieldPrefixLength).trim())){
     yieldedEpoch=epoch;
-    void emit({type:'origen.caller.yield',item_id:inputId,response_id:outputId});
+    notifications.push(emit({type:'origen.caller.yield',item_id:inputId,response_id:outputId}));
    }
-   if(inputTimer)cancel(inputTimer);inputTimer=schedule(()=>void flushInput(),1100);return;
+   if(!closed){if(inputTimer)cancel(inputTimer);inputTimer=schedule(()=>void flushInput(),1100);}
+   return Promise.all(notifications);
   }
   if(e.type==='session.output_transcript.delta'&&typeof e.delta==='string'){
+   const notifications=[];
+   if(e.delta.trim())conversationSpeechObserved=true;
    clearReply();replyPrompt=null;lastAssistantEnd=e.end_ms;lastAssistantConfiguration=configurationVersion;
    selectionRecovery.assistant(e.delta);
    selectionDelivery.assistant(e.delta);
@@ -290,7 +309,7 @@ export function studentLiveChannel(raw,{getTurn=()=>'',schedule=setTimeout,cance
    // observed speech, not proof that the findings were spoken or heard.
    if(!outputId&&researchReady?.acknowledged&&(!lastOutputText||/[.!?。！？]["”’')]*\s*$/u.test(lastOutputText))){
     researchReady.quietOnly=true;cancel(researchTimer);researchTimer=null;
-    await emit({type:'origen.research.native_reply_observed',jobId:researchReady.jobId,requestId:researchReady.requestId,revision:researchReady.revision});
+    notifications.push(emit({type:'origen.research.native_reply_observed',jobId:researchReady.jobId,requestId:researchReady.requestId,revision:researchReady.revision}));
    }
    lastOutputAt=now();lastOutputText=outputId?lastOutputText+e.delta:e.delta;
    repliedSinceInput=true;recentInput=null;
@@ -300,13 +319,14 @@ export function studentLiveChannel(raw,{getTurn=()=>'',schedule=setTimeout,cance
     // New caller fragments are classified after their quiet boundary, rather
     // than treating every "yes" as a cutoff of the whole research answer.
     outputId=id();
-   lastAssistantStart=e.start_ms;
-    await emit({type:'response.created',response:{id:outputId,metadata:outputMetadata}});
-    await emit({type:'output_audio_buffer.started',response_id:outputId,liveBoundary:'transcript_observed'});
+    lastAssistantStart=e.start_ms;
+    notifications.push(emit({type:'response.created',response:{id:outputId,metadata:outputMetadata}}));
+    notifications.push(emit({type:'output_audio_buffer.started',response_id:outputId,liveBoundary:'transcript_observed'}));
    }
    output+=e.delta;if(researchDeliveryV2)speechObservation.output(e);
-   await emit({type:'response.output_audio_transcript.delta',response_id:outputId,delta:e.delta,start_ms:e.start_ms,end_ms:e.end_ms});
-   if(closed)return;if(outputTimer)cancel(outputTimer);outputTimer=schedule(()=>void finishSpeech(),outputMetadata.topic==='origen_farewell'?3000:1800);return;
+   notifications.push(emit({type:'response.output_audio_transcript.delta',response_id:outputId,delta:e.delta,start_ms:e.start_ms,end_ms:e.end_ms}));
+   if(!closed){if(outputTimer)cancel(outputTimer);outputTimer=schedule(()=>void finishSpeech(),outputMetadata.topic==='origen_farewell'?3000:1800);}
+   return Promise.all(notifications);
   }
   if(e.type==='session.updated'){
    const job=e.client_event_id?updates.get(e.client_event_id):[...updates.values()].find(job=>job.session.instructions===e.session?.delegation?.responses?.instructions);
@@ -337,8 +357,13 @@ export function studentLiveChannel(raw,{getTurn=()=>'',schedule=setTimeout,cance
    if(['response.completed','response.failed','response.cancelled','response.incomplete'].includes(event.type)){
     pendingDelegations.delete(e.delegation_id);
     if(!response||seenResponses.has(responseId))return;cancel(response.timer);seenResponses.add(responseId);responses.delete(responseId);
-    await emit({type:'origen.backend.model_finished',response_id:responseId,outcome:event.response?.status||event.type.split('.').at(-1),durationMs:now()-response.startedAt});
+    const terminal=event.type.slice('response.'.length);
+    const outcome=terminal==='completed'?(event.response?.status||terminal):terminal;
+    await emit({type:'origen.backend.model_finished',response_id:responseId,outcome,durationMs:now()-response.startedAt});
     try{
+    // Tools are staged until the delegation completes. A terminal failure or
+    // cancellation releases the turn without executing or resuming staged work.
+    if(outcome!=='completed')return;
     const proposed=response.output.length?response.output:(event.response?.output||[]).filter(item=>item.type==='function_call');
     const publicResearch=item=>researchTools.has(item.name)&&session.tools?.some(tool=>tool.name===item.name)&&session.routingPolicy==='bounded-follow-up-v1'&&!session.onboarding&&response.researchVersion===researchVersion&&response.configurationVersion===configurationVersion;
     // Official public research can outlive a conversational turn. Every other
@@ -366,7 +391,12 @@ export function studentLiveChannel(raw,{getTurn=()=>'',schedule=setTimeout,cance
       let scope;try{scope=JSON.parse(item.arguments).scope;}catch{}
       const claim=selectionRecovery.selectionDispatched(item.call_id,responseId,scope,response.epoch);
       if(claim.duplicate){completedAlias||=claim.ready;return false;}
-      selectionDelivery.begin(item.call_id,response.selectionSpeech||claim.assistantText,scope,claim.callerText);
+      // A native call may start before the transcript grouping timer settles.
+      // The completed-turn and configuration fences above bind its question to
+      // this selection. A bare name keeps the existing optional recap.
+      const currentQuestion=settledSelectionInput?.epoch===response.epoch&&settledSelectionInput.configurationVersion===configurationVersion
+       ? selectionQuestion(settledSelectionInput.text,session.selectionRecovery?.names) : '';
+      selectionDelivery.begin(item.call_id,response.selectionSpeech||claim.assistantText,scope,claim.callerText,currentQuestion);
      }
      return true;
     });
@@ -382,7 +412,7 @@ export function studentLiveChannel(raw,{getTurn=()=>'',schedule=setTimeout,cance
      await emit({type:'origen.backend.empty',response_id:responseId,item_id:turnItemId});
      transmit({type:'session.commentary.append',event_id:id(),delegation_id:null,content:'The backend returned no usable answer and proposed no action. Do not leave the caller waiting or claim a lookup is running merely because you promised one. Use a supplied answer if sufficient; otherwise ask one short, concrete clarification about the latest request. Respect the actual application research status. Do not retry writes, invent findings, re-greet, or ask again for the confirmed student name.'});
     }
-    }finally{await emit({type:'origen.backend.finished',response_id:responseId,outcome:event.response?.status||event.type.split('.').at(-1),durationMs:now()-response.startedAt});}
+    }finally{await emit({type:'origen.backend.finished',response_id:responseId,outcome,durationMs:now()-response.startedAt});}
     return;
    }
    return;
@@ -499,6 +529,22 @@ export function studentLiveChannel(raw,{getTurn=()=>'',schedule=setTimeout,cance
    }
    if(special==='origen_farewell'||special==='origen_lookup_progress'||(!opening&&!continuation)){
     opening=true;outputMetadata=response.metadata||{};
+    if(!special&&!response.instructions&&session.model==='gpt-live-1.1'&&session.openingMode){
+     // The verified app opening has one speaker and one trigger. A caller who
+     // starts first, or a greeting already underway, owns this turn.
+     if(conversationSpeechObserved)return false;
+     const language=session.language==='es'?'Spanish':'English';
+     if(session.openingLine){
+      transmit({type:'session.instructions.append',event_id:event.event_id||id(),delegation_id:null,
+       content:`Greet the caller now, in ${language}. Read the following exactly, without an introduction or explanation: <say>${session.openingLine}</say> Then pause and listen.`});
+     }else{
+      const cue=session.openingMode==='continuation'?'Continue the pending request without another greeting.':
+       session.openingMode==='choose-target'?'Greet the caller once and ask whom they would like to discuss.':
+       'Use the verified application opening and selected work already supplied. The target is set; go directly to that opening.';
+      transmit({type:'session.commentary.append',event_id:event.event_id||id(),delegation_id:null,content:`${cue} Speak ${language}, then listen.`});
+     }
+     return;
+    }
     if(response.instructions)append('session.instructions.append',response.instructions);
     transmit({type:'session.commentary.append',event_id:event.event_id||id(),delegation_id:null,content:special==='origen_follow_up'?'Speak only the exact application-provided check-in sentence above, then listen. Do not add a greeting, introduction or another question.':special==='origen_farewell'?'Give the application-requested closing message now, then stop speaking. Do not run tools or ask another question.':special==='origen_lookup_progress'?'Give the brief verified progress update requested above, without extra claims.':`Follow the application opening and current conversation flow already supplied. ${session.onboarding?'Give the approved onboarding welcome and first missing setup question.':'Use the familiar context already supplied. Returning callers do not need another AI introduction or intake. If scope is unconfirmed, ask whom this is about before using student details. If continuing the same call, answer the pending request without a greeting; delegate if needed. Preserve the selected-work focus and server opening allowance.'} Speak ${session.language==='es'?'Spanish':'English'}, then listen.`});
    }else if(continuation){
@@ -536,5 +582,12 @@ export function studentLiveChannel(raw,{getTurn=()=>'',schedule=setTimeout,cance
  const api={configure(data){live=data.voiceProvider==='live';session=data.voiceSession||{};},settle,prepareClose,flush:async()=>{if(live){await flushInput();await finishSpeech(true);}}};
  raw.onmessage=event=>{try{void receive(JSON.parse(event.data)).catch(()=>void emit({type:'error',error:{code:'live_adapter_failed'}}));}catch{void emit({type:'error',error:{code:'live_event_invalid'}});}};
  raw.onopen=event=>handlers.onopen?.(event);raw.onclose=event=>{closed=true;stopBoundaries();clearConfigurations();clearBackendTimers();cancel(inputTimer);cancel(outputTimer);cancel(draftTimer);handlers.onclose?.(event);};
- return new Proxy(raw,{get(target,key){if(key==='configure')return api.configure;if(key==='settle')return api.settle;if(key==='prepareClose')return api.prepareClose;if(key==='flush')return api.flush;if(key==='send')return send;if(key==='close')return ()=>{if(live&&started&&raw.readyState==='open')transmit({type:'session.close',event_id:id()});closed=true;stopBoundaries();clearConfigurations();clearBackendTimers();cancel(inputTimer);cancel(outputTimer);cancel(draftTimer);queue=[];raw.close();};if(key in handlers)return handlers[key];const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;},set(target,key,value){if(['onmessage','onopen','onclose'].includes(key)){handlers[key]=value;return true;}return Reflect.set(target,key,value,target);}});
+ function close(){
+  if(live&&started&&!closed&&raw.readyState==='open'){
+   try{transmit({type:'session.close',event_id:id()});}catch{/* Transport failed before the provider could confirm closure. */}
+  }
+  closed=true;stopBoundaries();clearConfigurations();clearBackendTimers();
+  cancel(inputTimer);cancel(outputTimer);cancel(draftTimer);queue=[];raw.close();
+ }
+ return new Proxy(raw,{get(target,key){if(key==='configure')return api.configure;if(key==='settle')return api.settle;if(key==='prepareClose')return api.prepareClose;if(key==='flush')return api.flush;if(key==='send')return send;if(key==='close')return close;if(key in handlers)return handlers[key];const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;},set(target,key,value){if(['onmessage','onopen','onclose'].includes(key)){handlers[key]=value;return true;}return Reflect.set(target,key,value,target);}});
 }

@@ -9,6 +9,7 @@ import {selectConversationOpening,createOpeningEvidenceRepository,openingPolicy,
 import {selectBinderOpening} from './binder-next-step.mjs';
 import {createProfileVoiceHandler,voiceSession} from './profile-voice.mjs';
 import {studentLiveSession} from './student-live-session.mjs';
+import {researchAnswerBackendInstructions} from './research-answer-policy.mjs';
 import {replayDeletionManifest,exportDeletionManifest} from '../ops/privacy-recovery.mjs';
 const enabled={skip:!process.env.DATABASE_TEST_URL,timeout:90000};
 const base={role:'student',studentId:'alex',language:'en',mode:'finance',experience:{usedApp:true},targetConfirmed:true,workspace:{available:true,scope:{kind:'student',studentId:'alex'},actions:[],notes:[]}};
@@ -135,7 +136,11 @@ test('source/action/permission changes and stop-all invalidate prepared context;
 test('server-reserved openings override both prompt paths and null never falls back to another candidate',()=>{
  for(const language of ['en','es']){
   const opening={kind:'student-follow-up',title:'An accepted action',presentation:'The verified question.'};const input={...base,language,openingDecision:{opening,reason:'reserved'}};
-  assert.equal(selectBinderOpening(input),opening);const realtime=voiceSession(input,{}),live=studentLiveSession(realtime,input);assert.equal(live.delegation.responses.instructions,realtime.instructions);assert.match(realtime.instructions,/STUDENT-CONTROLLED CHECK-IN/);assert.match(realtime.instructions,/SERVER OPENING ALLOWANCE/);
+  assert.equal(selectBinderOpening(input),opening);
+  const realtime=voiceSession(input,{}),live=studentLiveSession(realtime,input);
+  assert.equal(live.delegation.responses.instructions,[realtime.instructions,researchAnswerBackendInstructions].join('\n'));
+  assert.match(realtime.instructions,/STUDENT-CONTROLLED CHECK-IN/);
+  assert.match(realtime.instructions,/SERVER OPENING ALLOWANCE/);
   assert.equal(selectBinderOpening({...input,openingDecision:{opening:null,reason:'conversation_already_considered'},workspace:{...base.workspace,actions:[{title:'Competing',action:'Competing',status:'not-started'}]}}),null);
  }
 });

@@ -32,8 +32,15 @@ export function studentVoiceChannel(raw,options={}){
   try{post(message);return true;}catch{fail('control_event_send_failed');return false;}
  }
  function close(){if(closed)return;closed=true;clearInterval(telemetry);clearTimeout(handshake);cancel(retryTimer);cancel(recoveryTimer);outbox.length=0;outboxBytes=0;for(const item of pending.values())item.resolve(false);pending.clear();
-  if(remote&&raw.readyState==='open')raw.send(JSON.stringify({type:'session.close',event_id:crypto.randomUUID()}));
-  if(socket?.readyState===1)post({type:'close'});socket?.close();local.close();
+  // A transport can still report OPEN while its send queue is failing.
+  // Each remaining route gets one close attempt, even when the other rejects it.
+  if(remote&&raw.readyState==='open'){
+   try{raw.send(JSON.stringify({type:'session.close',event_id:crypto.randomUUID()}));}catch{/* The sideband can still close the session. */}
+  }
+  if(socket?.readyState===1){
+   try{post({type:'close'});}catch{/* Release both local transports below. */}
+  }
+  try{socket?.close();}finally{local.close();}
  }
  function rpc(method,{signal,isCurrent=()=>true,timeoutMs=15000}={}){
   if(signal?.aborted||!isCurrent()||closed||recovering)return Promise.resolve(false);

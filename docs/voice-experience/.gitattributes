@@ -1,0 +1,2 @@
+# Preserve the official Markdown bytes checked by each library's SHA-256 manifest.
+*/pages/**/*.md text eol=lf

@@ -15,7 +15,8 @@ export function liveMeasurements({log=()=>{},config={},sessionId,researchDeliver
  const measurementRun=randomBytes(16).toString('hex'),start=now();let sequence=0,turnIndex=0,closed=false;
  const responses=new Map(),research=new Map();let researchSequence=0;
  // Deliberately exclude instructions, input, credentials and person-specific values.
- const fingerprint=value=>createHash('sha256').update(JSON.stringify({version:1,model:'gpt-live-1',backend:'gpt-6-luna',
+ const model=config.model||'gpt-live-1';
+ const fingerprint=value=>createHash('sha256').update(JSON.stringify({version:1,model,backend:'gpt-6-luna',
   language:value.language,routingPolicy:value.routingPolicy,researchDeliveryV2,maxOutputTokens:value.max_output_tokens,
   tools:(value.tools||[]).map(t=>({name:t.name,parameters:t.parameters,strict:false}))})).digest('hex');
  let configurationHash=fingerprint(config);

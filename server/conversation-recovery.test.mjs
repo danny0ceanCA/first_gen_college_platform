@@ -1,3 +1,4 @@
+import {narrativeSummaryInstructions} from './summary-style.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -29,6 +30,15 @@ test('checkpoint bounds, normalization and coordinator-code redaction',()=>{
  assert.throws(()=>validateCheckpointBody({...body(),turns:Array(201).fill({role:'user',text:'hello'})}),{status:400});
  assert.throws(()=>validateCheckpointBody({...body(),turns:Array(9).fill({role:'user',text:'a'.repeat(12000)})}),{status:413});
  assert.throws(()=>validateCheckpointBody({...body(),turns:[{role:'system',text:'hello'}]}),{status:400});
+});
+test('recovery preserves a partial caller transcript without converting it into consent or a completed answer',()=>{
+ for(const [language,text] of [['en','Actually, we will rent.'],['es','En realidad vamos a alquilar.']]){
+  const partial=validateCheckpointBody({...body(),language,turns:[{role:'user',text,transcriptStatus:'partial_at_close'}]});
+  assert.deepEqual(partial.turns,[{role:'user',text,transcriptStatus:'partial_at_close'}]);
+  assert.match(narrativeSummaryInstructions(partial),/only words observed/);
+  const normal=validateCheckpointBody({...body(),language});
+  assert.doesNotMatch(narrativeSummaryInstructions(normal),/partial_at_close/);
+ }
 });
 test('transport coalesces snapshots, retries the same version after an uncertain response and never claims saved early',async()=>{
  const calls=[],states=[];let fail=true;

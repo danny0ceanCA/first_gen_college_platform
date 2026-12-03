@@ -46,7 +46,7 @@ Choose the mode when you create the session; to change modes, start a new sessio
 
 Add this delegation configuration when [creating your Live session](https://developers.openai.com/api/docs/guides/live). Choose the Responses model independently of the voice model:
 
-```javascript
+```typescript
 export const session = {
   model: "gpt-live-1",
   delegation: {
@@ -114,6 +114,8 @@ session = OpenAI::Models::Live::SessionConfig.new(
 Start with [`gpt-6-luna`](https://developers.openai.com/api/docs/models/gpt-6-luna), or try [`gpt-6-sol`](https://developers.openai.com/api/docs/models/gpt-6-sol) for more complex backend tasks. Compare answer quality and latency on your tasks before choosing a backend model.
 
 Register supported tools in `delegation.responses.tools`. Set `delegation.responses.tool_choice` to `"auto"` to let the backend choose a tool, `"required"` to require a tool call, or `"none"` to disable tool calls. You can also select a named function.
+
+In Ruby SDK 1.0, typed delegation tool choices use `ToolChoice::Function` and `ToolChoice::Mcp`. See [Update Live delegation tool choices](https://developers.openai.com/api/docs/guides/ruby-sdk-migration#update-live-delegation-tool-choices) for the new names and MCP fields.
 
 Set `delegation.responses.parallel_tool_calls` to `true` to allow multiple tool calls in a response, or `false` for sequential calls. Your application executes custom functions and checks their dependencies and required approvals. These settings apply after GPT-Live delegates; use the [live prompt](https://developers.openai.com/api/docs/guides/live-prompting#delegation) to guide when it should delegate.
 
@@ -212,8 +214,10 @@ The forwarded lifecycle events, including `response.completed`, contain `respons
 
 After executing the authorized operation, append the result as a Responses item:
 
-```javascript
-export function sendUpdate(connection) {
+```typescript
+import type { ClientEvent } from "openai/resources/live/live";
+
+export function sendUpdate(connection: { send: (event: ClientEvent) => void }) {
   connection.send({
     type: "response.item.create",
     event_id: "tool_result_1",
@@ -297,8 +301,10 @@ end
 
 Then explicitly continue the response:
 
-```javascript
-export function sendUpdate(connection) {
+```typescript
+import type { ClientEvent } from "openai/resources/live/live";
+
+export function sendUpdate(connection: { send: (event: ClientEvent) => void }) {
   connection.send({
     type: "response.create",
     event_id: "continue_1",
@@ -364,7 +370,7 @@ Both commands require Responses delegation. The Live `response.create` command u
 
 Set `delegation` when [creating your Live session](https://developers.openai.com/api/docs/guides/live):
 
-```javascript
+```typescript
 export const session = {
   model: "gpt-live-1",
   delegation: {
@@ -438,8 +444,10 @@ Save `event.delegation.id` and include it unchanged in updates about this task.
 
 Return a result using that ID:
 
-```javascript
-export function sendUpdate(connection) {
+```typescript
+import type { ClientEvent } from "openai/resources/live/live";
+
+export function sendUpdate(connection: { send: (event: ClientEvent) => void }) {
   connection.send({
     type: "session.commentary.append",
     event_id: "result_123",
@@ -550,14 +558,16 @@ Choose an event based on how GPT-Live should use the content:
 
 All three use a plain-string `content`, limited to 500 tokens per append. Include `delegation_id`: use the original client delegation ID for an update about that task, or `null` for general session context. A non-null ID must identify a known client delegation. Instructions still apply to the live session; an ID does not turn them into a separate backend prompt.
 
-For an opening greeting, include greeting instructions in a `developer` message in `session.input` when creating the session. After `session.started`, send the same instructions once through `session.commentary.append`, with input audio active, a unique `event_id`, and `delegation_id: null`. The model may paraphrase the text, and an acknowledgment does not confirm speech or playback. See [Greet before the caller speaks](https://developers.openai.com/api/docs/guides/live-conversations#greet-before-the-caller-speaks) for the combined sequence and application-controlled playback when you need exact wording or verified delivery.
+For an opening greeting, include a `developer` message in `session.input` when creating the session. See [Greet before the caller speaks](https://developers.openai.com/api/docs/guides/live-conversations#greet-before-the-caller-speaks) for the startup sequence and application-controlled playback when you need exact wording or verified delivery.
 
 An appended instruction can interrupt the model's current speech or behavior. Use it when the application needs to redirect the conversation; enforce any related tool or action block in application state.
 
 For quiet progress during a client-managed task:
 
-```javascript
-export function sendUpdate(connection) {
+```typescript
+import type { ClientEvent } from "openai/resources/live/live";
+
+export function sendUpdate(connection: { send: (event: ClientEvent) => void }) {
   connection.send({
     type: "session.thinking.append",
     event_id: "availability_progress",
@@ -624,8 +634,10 @@ end
 
 For a confirmed booking, send the result the user should hear:
 
-```javascript
-export function sendUpdate(connection) {
+```typescript
+import type { ClientEvent } from "openai/resources/live/live";
+
+export function sendUpdate(connection: { send: (event: ClientEvent) => void }) {
   connection.send({
     type: "session.commentary.append",
     event_id: "appointment_result",
@@ -694,8 +706,10 @@ Only send that result after the booking has actually succeeded. For a session-wi
 
 For example, after your application blocks a request under its guardrails, you can redirect the conversation:
 
-```javascript
-export function sendUpdate(connection) {
+```typescript
+import type { ClientEvent } from "openai/resources/live/live";
+
+export function sendUpdate(connection: { send: (event: ClientEvent) => void }) {
   connection.send({
     type: "session.instructions.append",
     event_id: "guardrail_block_17",
@@ -845,8 +859,10 @@ Send typed values, such as order numbers, to the backend as user-provided data s
 
 With Responses delegation, queue a user message for the backend:
 
-```javascript
-export function sendUpdate(connection) {
+```typescript
+import type { ClientEvent } from "openai/resources/live/live";
+
+export function sendUpdate(connection: { send: (event: ClientEvent) => void }) {
   connection.send({
     type: "response.item.create",
     event_id: "typed_order_number",

@@ -23,6 +23,27 @@ test('audio open waits for server owner, token is a first message, and UI uses o
  }finally{f.channel.close();}
 });
 
+for(const failure of ['data-channel','control-socket','both'])test(`teardown releases both transports when ${failure} close signaling fails`,async()=>{
+ const f=fixture();let notified=0,primaryAttempts=0,controlAttempts=0;
+ await f.configure();f.open();
+ f.channel.onclose=()=>notified++;
+ f.raw.send=()=>{primaryAttempts++;if(failure!=='control-socket')throw new DOMException('Queue full','OperationError');};
+ f.socket.send=()=>{controlAttempts++;if(failure!=='data-channel')throw new DOMException('Socket closing','InvalidStateError');};
+ // An invalid packet ends the call while both transports still report open.
+ f.socket.onmessage({data:'{'});
+ f.channel.close();
+ assert.equal(primaryAttempts,1);assert.equal(controlAttempts,1);
+ assert.equal(f.raw.readyState,'closed');assert.equal(f.socket.readyState,3);assert.equal(notified,1);
+});
+test('Live 1.1 without sideband releases its data channel after a rejected close command',async()=>{
+ const f=fixture();
+ await f.channel.configure({voiceProvider:'live',voiceSession:{model:'gpt-live-1.1'}});
+ f.open();f.raw.onmessage({data:JSON.stringify({type:'session.started'})});await tick();
+ let attempts=0;f.raw.send=()=>{attempts++;throw new DOMException('Queue full','OperationError');};
+ f.channel.close();f.channel.close();
+ assert.equal(attempts,1);assert.equal(f.raw.readyState,'closed');
+});
+
 function recoveryFixture(){
  const timers=new Map(),states=[];let next=0;
  const f=fixture({schedule:(fn,ms)=>{const id=++next;timers.set(id,{fn,ms});return id;},cancel:id=>timers.delete(id),onRecovery:state=>states.push(state.state)});
@@ -81,6 +102,7 @@ test('playback, cancellation and boundary RPC stay off the provider data channel
   const controller=new AbortController(),waiting=f.channel.settle({signal:controller.signal});controller.abort();assert.equal(await waiting,false);assert.equal(f.sent.length,0);
  }finally{f.channel.close();}
 });
+
 test('lost server control closes audio control with no browser tool fallback',async()=>{
  const f=fixture();let closed=0;f.channel.onclose=()=>closed++;await f.configure();f.open();
  f.socket.readyState=3;f.socket.onclose({code:1000,wasClean:true,reason:'provider_disconnected'});await tick();

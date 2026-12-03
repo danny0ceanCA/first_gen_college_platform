@@ -55,8 +55,8 @@ import {voiceErrorEndsSession,voiceReplyCanRetry} from './voiceErrors.mjs';
 import {voiceConnectionRecovery,voiceTransportProbe,voiceProfile} from './voiceConnection.mjs';
 import {voiceWakeLock,type VoiceWakeLockStatus} from './voiceWakeLock.mjs';
 import {summarySaveQueue} from './summarySaveQueue.mjs';
-import {appendConversationTurn,mergeConversationSources,recentConversationMemory} from './voiceMemory.mjs';
-import {resolveScope,beforeScopeRequest} from './conversationScope.mjs';
+import {appendConversationTurn,mergeConversationSources,pendingCallerTranscripts,recentConversationMemory} from './voiceMemory.mjs';
+import {resolveScope,beforeScopeRequest,openingVoiceScope} from './conversationScope.mjs';
 import { useContext, useEffect, useReducer, useRef, useState } from 'react';
 import { Mic, MicOff, PhoneOff } from 'lucide-react';
 import {loadLocal,saveLocal,type StudentProfile} from './planning';
@@ -130,7 +130,8 @@ export function LocalProfileVoice({onBusy,onReviewProfile,workspaceFocus,onOnboa
   }
   const guidanceTokens=useRef(new Map<string,string>());
   const guidance=useRef(guidanceHistory(body=>{const token=guidanceTokens.current.get((body as {sessionId:string}).sessionId);if(!token)return Promise.resolve();return apiFetch('/api/guidance-history',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify(body),keepalive:true}).then(response=>{if(!response.ok)throw new Error('guidance_event_failed');});}));
-  const sessionTurns=useRef<{role:'user'|'assistant';text:string;topic?:string;language?:'en'|'es';expectedLanguage?:'en'|'es'}[]>([]);
+  const sessionTurns=useRef<{role:'user'|'assistant';text:string;topic?:string;language?:'en'|'es';expectedLanguage?:'en'|'es';transcriptStatus?:'partial_at_close'}[]>([]);
+  const [pendingCaller]=useState(pendingCallerTranscripts);
   const sessionSources=useRef<{title:string;url:string;checkedAt:string}[]>([]);
   const memorySaved=useRef(true);
   const checkpoint=useRef<ReturnType<typeof conversationCheckpoint>|undefined>(undefined);
@@ -173,7 +174,7 @@ export function LocalProfileVoice({onBusy,onReviewProfile,workspaceFocus,onOnboa
       await retrySummaries();return;
     }
     memorySaved.current=true;const turns=[...sessionTurns.current];const sources=[...sessionSources.current];const id=summaryId.current||crypto.randomUUID();setSavingSummary(true);
-    const body=JSON.stringify({turns,qualitySessionId:logSession.current,qualityComplete:true,language:spokenLanguage.current,id,scopeName,defer:studentId!==null&&history.cloud&&!family.students.some(student=>student.id===studentId),studentId,date:new Date().toISOString(),mode:liveMode.current,sources,guidance:guidance.current.attribution()});
+    const body=JSON.stringify({turns,qualitySessionId:logSession.current,qualityComplete:!turns.some(turn=>turn.transcriptStatus==='partial_at_close'),language:spokenLanguage.current,id,scopeName,defer:studentId!==null&&history.cloud&&!family.students.some(student=>student.id===studentId),studentId,date:new Date().toISOString(),mode:liveMode.current,sources,guidance:guidance.current.attribution()});
     const savedMode=liveMode.current;
     const subject=history.cloud?user?.sub:undefined,date=new Date().toISOString();
     const lease=browserPrivacy.capture({id,studentId,mode:savedMode});
@@ -264,19 +265,28 @@ export function LocalProfileVoice({onBusy,onReviewProfile,workspaceFocus,onOnboa
   const finalReason=useRef<'completed'|'disconnected'|'failed'>('disconnected');
   const preserveLogicalSession=useRef(false);
   const audio=useRef<HTMLAudioElement>(null);
+  const pendingAudibleOpening=useRef<(()=>void)|undefined>(undefined);
+  function openWhenAudible(element:HTMLAudioElement){
+    if(element.srcObject&&!element.paused&&!element.muted&&element.volume>0)pendingAudibleOpening.current?.();
+  }
   function resumeAudio(){
     const element=audio.current,version=generation.current;
     if(!element)return;
     element.muted=false;if(element.volume===0)element.volume=1;
-    void element.play().then(()=>{if(generation.current===version)setAudioBlocked(false);}).catch(()=>{
+    void element.play().then(()=>{if(generation.current===version){setAudioBlocked(false);openWhenAudible(element);}}).catch(()=>{
       if(generation.current===version){setAudioBlocked(true);onboardingVoice.current?.playback('blocked');}
     });
   }
   function cleanup(){
+    pendingAudibleOpening.current=undefined;
     dispatchResearchVisual({type:'reset'});
     binderActivity.end(binderSource.current);binderSource.current='';
     resources.current.workspace?.stop();
     resources.current.studentSelection?.stop();
+    const closeScope=privacyLease.valid()&&!memorySaved.current&&!scopePending.current&&summaryScope.current.confirmed?summaryScope.current.id:undefined;
+    for(const turn of pendingCaller.finish(closeScope)){
+      sessionTurns.current=appendConversationTurn(sessionTurns.current,{...turn,text:redactCoordinatorCodes(turn.text)});
+    }
     void saveSummary();releaseConversation(summaryId.current);
     if(!preserveLogicalSession.current)void guidance.current.event('voice.ended',{reason:finalReason.current})?.catch(()=>{});
     clearInterval(usage.current.timer);usageEvent('voice_end');usage.current={id:''};
@@ -294,9 +304,12 @@ export function LocalProfileVoice({onBusy,onReviewProfile,workspaceFocus,onOnboa
     transitionToHome.current=null;
     r.stopWake?.();r.stopProgress?.();r.stopMemory?.();
     r.stopConnection?.();r.stopTurns?.();r.stopTopics?.();r.stopGuide?.();onBusy?.(false);
-    if(r.dc){r.dc.onclose=null;r.dc.close();}
-    if(r.pc){r.pc.onconnectionstatechange=null;r.pc.close();}
     r.stream?.getTracks().forEach(track=>track.stop());
+    if(r.dc){
+      r.dc.onclose=null;
+      try{r.dc.close();}catch{/* A failed transport still needs its peer and audio released. */}
+    }
+    if(r.pc){r.pc.onconnectionstatechange=null;r.pc.close();}
     if(audio.current){audio.current.pause();audio.current.srcObject=null;}
   }
   useEffect(()=>browserPrivacy.subscribe(event=>{
@@ -377,6 +390,9 @@ export function LocalProfileVoice({onBusy,onReviewProfile,workspaceFocus,onOnboa
     if(!privacyLease.valid())return;
     if(resources.current.abort)return;
     if(shared&&!shared.claim(ownerId,true))return;
+    if(routing&&!onboarding&&!continuity&&!continuingSession&&!memoryResume&&!workspaceFocus){
+      scope=openingVoiceScope(scope,initialProfile.id,family.openingStudentId);
+    }
     const callTiming=createVoiceTiming({emit:details=>log('voice_timing',{language:spokenLanguage.current,mode:liveMode.current,...details})});timing.current=callTiming;
     const livePlayback=studentLivePlayback({onSpeaking:(speaking:boolean)=>{if(generation.current===version)setAudibleSpeaking(speaking&&!!audio.current&&!audio.current.paused&&!audio.current.muted&&audio.current.volume>0);},onSound:()=>{if(audio.current&&!audio.current.paused&&!audio.current.muted&&audio.current.volume>0){callTiming.playback();setAudibleSpeaking(true);}}});void livePlayback.prime();resources.current.stopConnection=()=>livePlayback.stop();
     const timedVoiceFetch:typeof apiFetch=async (url,options)=>{
@@ -507,7 +523,20 @@ export function LocalProfileVoice({onBusy,onReviewProfile,workspaceFocus,onOnboa
         if(generation.current!==version||!privacyLease.valid())return;
         privateCapture.current.event({type:'diagnostic',event,details},audioDiagnosticScope);
       }});resources.current.stopAudioDiagnostics=()=>audioDiagnostics.stop();
-      pc.ontrack=e=>{if(generation.current!==version||closing.current?.active())return;void livePlayback.attach(e.streams[0]);if(audio.current){audio.current.srcObject=e.streams[0];void audio.current.play().then(()=>{if(generation.current===version)setAudioBlocked(false);}).catch(()=>{if(generation.current===version){onboardingVoice.current?.playback('blocked');setAudioBlocked(true);}});}};
+      pc.ontrack=e=>{
+        if(generation.current!==version||closing.current?.active())return;
+        const stream=e.streams[0]||(e.track?.kind==='audio'?new MediaStream([e.track]):undefined);
+        if(!stream)return;
+        void livePlayback.attach(stream);
+        const element=audio.current;
+        if(!element)return;
+        element.srcObject=stream;
+        void element.play().then(()=>{
+          if(generation.current===version&&element.srcObject===stream){setAudioBlocked(false);openWhenAudible(element);}
+        }).catch(()=>{
+          if(generation.current===version&&element.srcObject===stream){onboardingVoice.current?.playback('blocked');setAudioBlocked(true);}
+        });
+      };
       stream.getTracks().forEach(track=>pc.addTrack(track,stream));
       const captureDisconnect=(details:Record<string,unknown>)=>{
         if(generation.current!==version)return;
@@ -522,6 +551,7 @@ export function LocalProfileVoice({onBusy,onReviewProfile,workspaceFocus,onOnboa
         setNotice(details.state==='reconnecting'?t('Reconnecting your conversation…','Reconectando tu conversación…'):t('Your conversation is connected again.','Tu conversación está conectada de nuevo.'));
       }});resources.current.dc=dc;
       let openingRequested=false;
+      let waitForAudibleOpening=false,conversationStarted=false;
       let playWelcome=onboarding;
       const saveConsent=voiceProfileSaveConsent();
       let welcomeResponseId:string|undefined,welcomeCompleted=false,welcomeRecorded=false,welcomeInterrupted=false;
@@ -698,12 +728,26 @@ export function LocalProfileVoice({onBusy,onReviewProfile,workspaceFocus,onOnboa
         if(spokenRequest){
           send({type:'conversation.item.create',item:{type:'message',role:'system',content:[{type:'input_text',text:voiceHandoff(spokenRequest)}]}});
         }
-        turns.request();
+        if(waitForAudibleOpening){
+          // Live's single greeting is consumed even when autoplay is blocked.
+          // Let the connected caller speak while waiting for their audio output.
+          if(!conversationStarted){
+            pendingAudibleOpening.current=()=>{
+              pendingAudibleOpening.current=undefined;
+              if(!conversationStarted&&generation.current===version&&!closing.current?.active())turns.request();
+            };
+            if(audio.current&&onboardingVoice.current?.ready())openWhenAudible(audio.current);
+          }
+        }else turns.request();
       };
       dc.onclose=()=>{if(generation.current===version){log('connection_failure',{code:'connection_lost'});end();setNotice(informational?t('Conversation ended.','La conversación terminó.'):t('Conversation ended. Your suggestions are still available below.','La conversación terminó. Tus sugerencias siguen disponibles abajo.'));}};
       dc.onmessage=async event=>{
         if(generation.current!==version)return;
         let e;try{e=JSON.parse(event.data);}catch{log('malformed_event');return;}
+        if(liveBackend&&e.type==='session.input_transcript.delta'&&typeof e.delta==='string'){
+          const studentId=summaryScope.current.confirmed&&!scopePending.current?summaryScope.current.id:undefined;
+          pendingCaller.observe(e.origenTurnId,e.delta,studentId,liveMode.current,spokenLanguage.current);
+        }
         if(e.type==='origen.visual.research.reset'){dispatchResearchVisual({type:'reset'});return;}
         if(e.type==='origen.visual.research'){
           const report=e.report;
@@ -720,6 +764,10 @@ export function LocalProfileVoice({onBusy,onReviewProfile,workspaceFocus,onOnboa
         if(e.type==='origen.research.active'){setResearching(e.active===true);return;}
         if(e.type==='origen.research.result'){sessionSources.current=mergeConversationSources(sessionSources.current,e.sources||[]);setSources(sessionSources.current);return;}
         if(closing.current?.active()){closing.current.event(e);return;}
+        if(liveBackend&&farewellPending.current&&e.type==='conversation.item.input_audio_transcription.completed')return;
+        if(e.type==='input_audio_buffer.speech_started'||e.type==='output_audio_buffer.started'){
+          conversationStarted=true;pendingAudibleOpening.current=undefined;
+        }
         if(e.type==='origen.caller.yield'){livePlayback.duck(audio.current);return;}
         if(e.type==='input_audio_buffer.speech_stopped'||e.type==='output_audio_buffer.stopped')livePlayback.restoreVolume();
         onboardingVoice.current?.provider(e);
@@ -776,6 +824,7 @@ export function LocalProfileVoice({onBusy,onReviewProfile,workspaceFocus,onOnboa
               if(backgroundEnabled&&/^(?:please )?(?:cancel|stop|never mind|cancelar|cancela|deten|olvida)\b/i.test(e.transcript)&&/(?:research|search|lookup|berkeley|busqueda|búsqueda|consulta)/i.test(e.transcript))cancelBackground();
               if(latestTurn&&isVoiceGoodbye(e.transcript)){
                 sessionTurns.current=appendConversationTurn(sessionTurns.current,{role:'user',text:redactCoordinatorCodes(e.transcript),topic:liveMode.current,language:spokenLanguage.current});
+                pendingCaller.recorded(e.item_id);
                 checkpointSummary();onboardingEndReason.current='user_end';closeWithFarewell();return;
               }
             }
@@ -791,6 +840,7 @@ export function LocalProfileVoice({onBusy,onReviewProfile,workspaceFocus,onOnboa
             if(userTurn)onboardingVoice.current?.transcript(e.item_id,valid?'accepted':'empty');
             if(valid&&userTurn){replyRecoveryUsed=false;setNotice('');}
             if(valid&&userTurn&&liveBackend){const topic=spokenBinderTopic(e.transcript);if(topic)void topicControl.update([topic],saveConsent.token());}
+            if(userTurn)pendingCaller.recorded(e.item_id);
             if(valid&&!scopePending.current){sessionTurns.current=appendConversationTurn(sessionTurns.current,{role:userTurn?'user':'assistant',text:redactCoordinatorCodes(e.transcript),topic:liveMode.current,...(userTurn?{language:spokenLanguage.current}:{expectedLanguage:spokenLanguage.current})});checkpointSummary();}
             if(valid&&!userTurn&&!scopePending.current){setLatestAnswer(e.transcript);}
           }finally{release();}
@@ -1024,6 +1074,8 @@ export function LocalProfileVoice({onBusy,onReviewProfile,workspaceFocus,onOnboa
       if(!response.ok)throw apiFailure(response,data?.error || (response.status===401?'authentication_required':'voice_unavailable'));
       if(typeof data?.sdp!=='string'||!data.sdp.startsWith('v=0'))throw new Error('invalid_voice_response');
       if(typeof data.playWelcome==='boolean')playWelcome=data.playWelcome;
+      waitForAudibleOpening=data.voiceProvider==='live'&&data.voiceSession?.model==='gpt-live-1.1'&&
+        typeof data.voiceSession.openingLine==='string'&&!playWelcome&&!data.openingClaim;
       if(generation.current!==version||closing.current?.active())return;
       if(data.reviewResponseGuard&&!await responseContext.accept(data.reviewResponseGuard))return;
       followUpTools?.configure(data.followUpVoiceControls===true,data.studentOutcomeVoice===true);recommendationTools?.configure(data.recommendationVoice===true);memoryTools.configure(data.liveMemorySession);reviewTools.configure(data.reviewVoiceSession);linkTools.configure(data.coordinatorLinking===true);
@@ -1097,7 +1149,7 @@ export function LocalProfileVoice({onBusy,onReviewProfile,workspaceFocus,onOnboa
     {error&&<p role="alert" className="error">{error} <ErrorReference reference={errorReference||diagnosticId} language={language}/></p>}
     {notice&&<p className="voice-notice" role="status">{notice}</p>}
     {recoveryState&&<p className="voice-notice" role="status">{recoveryState==='protected'?t('Recovery copy acknowledged. New words may still be uploading.','Copia de recuperación confirmada. Las palabras nuevas pueden estar subiendo.'):recoveryState==='failed'?t('Recent words are not protected yet. Keep this page open and retry saving before leaving.','Las palabras recientes aún no están protegidas. Mantén esta página abierta y reintenta guardar antes de salir.'):recoveryState==='review'?t('Your earlier discussion is kept for review because your binder changed.','Tu conversación anterior se conserva para revisar porque tu carpeta cambió.'):recoveryState==='pending'?t('Conversation received. Your summary is being prepared.','Conversación recibida. Se está preparando tu resumen.'):recoveryState==='complete'?t('Conversation summary saved.','Resumen de conversación guardado.'):t('Updating your temporary recovery copy.','Actualizando tu copia temporal de recuperación.')}</p>}
-    <audio ref={audio} autoPlay controls onPlaying={event=>{setAudioBlocked(false);const silent=event.currentTarget.muted||event.currentTarget.volume===0;if(silent)invalidateMemoryPlayback.current();onboardingVoice.current?.playback(silent?'silent':'playing');}} onPause={()=>{setAudibleSpeaking(false);invalidateMemoryPlayback.current();onboardingVoice.current?.playback('paused');}} onVolumeChange={event=>{invalidateMemoryPlayback.current();onboardingVoice.current?.playback(event.currentTarget.muted||event.currentTarget.volume===0||event.currentTarget.paused?'silent':'playing');}} onError={()=>{invalidateMemoryPlayback.current();onboardingVoice.current?.playback('blocked');}} hidden={state!=='live'||(onboarding&&!audioBlocked)} aria-label={t('Origen voice playback','Reproducción de voz de Origen')}/>
+    <audio ref={audio} autoPlay controls onPlaying={event=>{setAudioBlocked(false);const silent=event.currentTarget.muted||event.currentTarget.volume===0;if(silent)invalidateMemoryPlayback.current();onboardingVoice.current?.playback(silent?'silent':'playing');openWhenAudible(event.currentTarget);}} onPause={()=>{setAudibleSpeaking(false);invalidateMemoryPlayback.current();onboardingVoice.current?.playback('paused');}} onVolumeChange={event=>{invalidateMemoryPlayback.current();onboardingVoice.current?.playback(event.currentTarget.muted||event.currentTarget.volume===0||event.currentTarget.paused?'silent':'playing');openWhenAudible(event.currentTarget);}} onError={()=>{invalidateMemoryPlayback.current();onboardingVoice.current?.playback('blocked');}} hidden={state!=='live'||(onboarding&&!audioBlocked)} aria-label={t('Origen voice playback','Reproducción de voz de Origen')}/>
     {checkingMemorySave&&<p className="voice-save-status" role="status">{t('Checking your save request…','Revisando tu solicitud para guardar…')}</p>}
     <div className="voice-session-details" hidden={ownerId==='shared'&&!detailsOpen}>
     {ownerId==='shared'&&<div className="voice-details-heading"><h3>{t('Conversation details','Detalles de la conversación')}</h3><button type="button" className="button outline" onClick={onCloseDetails}>{t('Close','Cerrar')}</button></div>}

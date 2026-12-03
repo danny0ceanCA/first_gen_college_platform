@@ -1,3 +1,9 @@
+// A restored screen can display a student without the parent choosing one.
+// A confirmed family scope (id:null) or an earlier explicit scope takes priority.
+export function openingVoiceScope(scope,visibleId,chosenId){
+ if(!scope.confirmed&&chosenId&&scope.id===chosenId&&visibleId===chosenId)return {id:chosenId,confirmed:true};
+ return scope;
+}
 export function resolveScope(scope,students){
  if(scope==='family')return null;
  if(typeof scope!=='string'||!scope.startsWith('student:'))return undefined;

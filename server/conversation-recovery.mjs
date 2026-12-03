@@ -24,7 +24,7 @@ const present=r=>({id:r.id,studentId:r.student_id,mode:r.mode,status:r.status,se
 export function validateCheckpointBody(body){
  if(!body||!['en','es'].includes(body.language)||!Array.isArray(body.turns)||!body.turns.length||body.turns.length>200||!body.turns.some(t=>t?.role==='user')||body.turns.some(t=>!t||!['user','assistant'].includes(t.role)||typeof t.text!=='string'||!t.text.trim()||t.text.length>12000))throw fail(400,'invalid_checkpoint');
  const item=validateMemory({...body,summary:'pending'});
- const result={...item,summary:undefined,language:body.language,scopeName:typeof body.scopeName==='string'?body.scopeName.slice(0,100):'',turns:redactCoordinatorTurns(body.turns.map(({role,text})=>({role,text})))};
+ const result={...item,summary:undefined,language:body.language,scopeName:typeof body.scopeName==='string'?body.scopeName.slice(0,100):'',turns:redactCoordinatorTurns(body.turns.map(({role,text,transcriptStatus})=>({role,text,...(role==='user'&&transcriptStatus==='partial_at_close'?{transcriptStatus}:{})})))};
  if(body.guidance){const g=body.guidance;if(!id(g.sessionId)||!Array.isArray(g.segmentIds)||g.segmentIds.length>30||g.segmentIds.some(s=>!id(s)))throw fail(400,'invalid_checkpoint');result.guidance={sessionId:g.sessionId,segmentIds:g.segmentIds};}
  if(Buffer.byteLength(JSON.stringify(result))>80000)throw fail(413,'checkpoint_limit');
  return JSON.parse(JSON.stringify(result));

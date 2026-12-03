@@ -1,4 +1,29 @@
 export function appendConversationTurn(turns,turn){return [...turns,turn].slice(-400);}
+// Live may end between its last caption and the app's estimated turn boundary.
+// Keep only this call's observed, unrecorded words. They cannot authorize tools.
+export function pendingCallerTranscripts(){
+ const pending=new Map();
+ return {
+  observe(itemId,delta,studentId,topic,language){
+   if(!itemId||!delta)return;
+   const turn=pending.get(itemId)||{studentId,topic,language,text:''};
+   if(turn.studentId!==studentId)turn.studentId=undefined;
+   if(turn.studentId!==undefined)turn.text=(turn.text+delta).slice(0,12000);
+   pending.set(itemId,turn);
+   if(pending.size>400)pending.delete(pending.keys().next().value);
+  },
+  recorded(itemId){pending.delete(itemId);},
+  finish(studentId){
+   const turns=[];
+   for(const turn of pending.values()){
+    if(studentId!==undefined&&turn.studentId===studentId&&/[\p{L}\p{N}]/u.test(turn.text)){
+     turns.push({role:'user',text:turn.text,topic:turn.topic,language:turn.language,transcriptStatus:'partial_at_close'});
+    }
+   }
+   pending.clear();return turns;
+  },
+ };
+}
 export function mergeConversationSources(previous,incoming){
  const sources=new Map(previous.map(source=>[source.url,source]));
  for(const source of incoming)sources.set(source.url,source);

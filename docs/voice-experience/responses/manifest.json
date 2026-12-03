@@ -18,29 +18,29 @@
       "source": "https://developers.openai.com/api/docs/guides/live-delegation",
       "download_url": "https://developers.openai.com/api/docs/guides/live-delegation.md",
       "file": "pages/api/docs/guides/live-delegation.md",
-      "retrieved_at": "2026-11-06T17:46:57.152358+00:00",
-      "sha256": "fbf98b070ce283b1ffbc91ebe86accb277c02f4afac84dafe89c1680263d0383"
+      "retrieved_at": "2026-12-03T20:10:19.362626+00:00",
+      "sha256": "b34b0b43c6471068be89bf37c6e765da5f6fc3246a3dd2b134a4d39d50edfd7e"
     },
     {
       "source": "https://developers.openai.com/api/docs/guides/live-prompting",
       "download_url": "https://developers.openai.com/api/docs/guides/live-prompting.md",
       "file": "pages/api/docs/guides/live-prompting.md",
-      "retrieved_at": "2026-11-06T17:46:58.246227+00:00",
-      "sha256": "6b3d4207d3d2a47f3b819e8244b43f744499e81c4f7e34b77bddc55af7df2c57"
+      "retrieved_at": "2026-12-03T20:10:19.354621+00:00",
+      "sha256": "400a74e63e5309ffa40ed27ef00e46ccceb6cf49babb7c169ea79973b04e38f9"
     },
     {
       "source": "https://developers.openai.com/api/docs/guides/live-conversations",
       "download_url": "https://developers.openai.com/api/docs/guides/live-conversations.md",
       "file": "pages/api/docs/guides/live-conversations.md",
-      "retrieved_at": "2026-11-06T17:46:58.506586+00:00",
-      "sha256": "d9f153e0c84bbe5aceb5593bbab98a62b1f8a589aaadeb34e144a03294d9ec89"
+      "retrieved_at": "2026-12-03T20:10:19.207908+00:00",
+      "sha256": "2312042bda4413d048062cf839d0778adaace93fe0d4a322e66c553adeaece95"
     },
     {
       "source": "https://developers.openai.com/api/docs/guides/voice-server-controls?api=live",
       "download_url": "https://developers.openai.com/api/docs/guides/voice-server-controls.md?api=live",
       "file": "pages/api/docs/guides/voice-server-controls.md",
-      "retrieved_at": "2026-11-06T17:46:59.040114+00:00",
-      "sha256": "5d5674791b0c7f2d6acc6890c5241b5d5c98efc8a818b06aff60c687d096778d"
+      "retrieved_at": "2026-12-03T20:10:19.488008+00:00",
+      "sha256": "c46baba0ff64142deeec545b702872f078d87a180410423fb11ec262fb6b7df1"
     },
     {
       "source": "https://developers.openai.com/api/reference/resources/beta/subresources/responses/streaming-events",
@@ -314,6 +314,41 @@
       "file": "pages/api/reference/resources/conversations/subresources/items/methods/list.md",
       "retrieved_at": "2026-11-06T17:49:03.114682+00:00",
       "sha256": "98d546550227242f9409dcf53d9c13b1df661e4a9c574ccc54fa428d0d5c33cd"
+    },
+    {
+      "source": "https://developers.openai.com/api/docs/deprecations",
+      "download_url": "https://developers.openai.com/api/docs/deprecations.md",
+      "file": "pages/api/docs/deprecations.md",
+      "retrieved_at": "2026-12-03T20:10:19.255625+00:00",
+      "sha256": "aefad6149ce4cafcedbede5d016a48b8be7252cac5e9a44321a80390d19ceeed"
+    },
+    {
+      "source": "https://developers.openai.com/api/docs/guides/live",
+      "download_url": "https://developers.openai.com/api/docs/guides/live.md",
+      "file": "pages/api/docs/guides/live.md",
+      "retrieved_at": "2026-12-03T20:10:19.174545+00:00",
+      "sha256": "f7ad5a270ed2f3bb815de89cdf4c841f687046e890f87dd3f4c4b2ea73d8a080"
+    },
+    {
+      "source": "https://developers.openai.com/api/docs/guides/live-migration",
+      "download_url": "https://developers.openai.com/api/docs/guides/live-migration.md",
+      "file": "pages/api/docs/guides/live-migration.md",
+      "retrieved_at": "2026-12-03T20:10:19.344710+00:00",
+      "sha256": "551af110ee53c2e093753ebaaca893c5b9880926c807d4534b95fabceb684693"
+    },
+    {
+      "source": "https://developers.openai.com/api/docs/models/gpt-live-1",
+      "download_url": "https://developers.openai.com/api/docs/models/gpt-live-1.md",
+      "file": "pages/api/docs/models/gpt-live-1.md",
+      "retrieved_at": "2026-12-03T20:10:19.543747+00:00",
+      "sha256": "4a360c674347f0ba2869bb164718ee9e565ec66d82ff97643907f66547b8a8a1"
+    },
+    {
+      "source": "https://developers.openai.com/api/docs/models/gpt-live-1.1",
+      "download_url": "https://developers.openai.com/api/docs/models/gpt-live-1.1.md",
+      "file": "pages/api/docs/models/gpt-live-1.1.md",
+      "retrieved_at": "2026-12-03T20:10:19.711341+00:00",
+      "sha256": "ec33bd7cbe3dfa9db1c56be1072e3aeea2f61c8496e6b21de2da1adbebba4b9a"
     }
   ],
   "failures": [],
